@@ -1,0 +1,48 @@
+/* 玄天仙庄 · 扩展设置页局部样式（悬浮窗主体全部隔离于 Shadow DOM 内） */
+#dy-manor-ext-settings-root .dy-ms-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+#dy-manor-ext-settings-root .dy-ms-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+#dy-manor-ext-settings-root .dy-ms-row label {
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+#dy-manor-ext-settings-root .dy-ms-row select {
+  flex: 1;
+  max-width: 220px;
+}
+
+#dy-manor-ext-settings-root .dy-ms-check {
+  font-size: 12.5px;
+  gap: 8px;
+}
+
+#dy-manor-ext-settings-root .dy-ms-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+#dy-manor-ext-settings-root .dy-ms-actions .menu_button {
+  flex: 1 1 130px;
+  font-size: 12px;
+}
+
+#dy-manor-ext-settings-root .dy-ms-hint {
+  margin-top: 10px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  opacity: 0.78;
+}
