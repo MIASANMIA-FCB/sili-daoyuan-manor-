@@ -1,7 +1,8 @@
 /**
  * 玄天仙庄核心数据表（严格对齐《道渊》v5.5.7 世界观）
  * - 灵石三品体系：中品 / 上品 / 极品灵石（1:100 换算，无下品灵石）
- * - 设施与器物品阶：一阶 ~ 九阶（支持预置普通设施逐阶升级，也支持替换为玩家储物袋/器物栏中的真实器物，效果严格按原物描述展示）
+ * - 四大殿宇专属古风晋升名（Lv.1~Lv.5 各具特色，升阶收益丰厚）
+ * - 殿内设施 1~9 阶定位为精细辅助增幅，与整体殿宇大升阶拉开层次
  * - 炼丹房突破丹方：完整收录《道渊》玄天界一阶至八阶突破丹药精确主/辅药配方
  */
 
@@ -10,36 +11,72 @@ export const TIER_LABELS = ['', '一阶', '二阶', '三阶', '四阶', '五阶'
 export const PLOT_NAMES = ['甲号', '乙号', '丙号', '丁号', '戊号', '己号', '庚号', '辛号', '壬号'];
 
 // 灵石统一折算为「中品灵石」单位（1 上品 = 100 中品，1 极品 = 10000 中品）
-// 开垦灵田（在原基础上 ×10，更具修仙养成挑战感）
 export const PLOT_UNLOCK_COSTS = [0, 0, 200, 600, 1500, 4000, 10000, 25000, 100000];
 
-// 单块灵田灵力/肥力提纯（原基础上 ×10）
+// 单块灵田灵力/肥力提纯（收益大幅强化，升至「仙」品立竿见影！）
 export const PLOT_SPIRIT_LEVELS = [
-  { lv: 1, name: '低', color: '#9ab0ad', growth: 1, mutateBonus: 0, cost: 0 },
-  { lv: 2, name: '中', color: '#7de0ce', growth: 1.25, mutateBonus: 5, cost: 250 },
-  { lv: 3, name: '高', color: '#8ac6f8', growth: 1.6, mutateBonus: 12, cost: 1200 },
-  { lv: 4, name: '极', color: '#f3d284', growth: 2.0, mutateBonus: 22, cost: 6000 },
-  { lv: 5, name: '仙', color: '#e8a8ff', growth: 2.6, mutateBonus: 35, cost: 30000 },
+  { lv: 1, name: '低', color: '#9ab0ad', growth: 1.0, mutateBonus: 0, yieldBonus: 0, cost: 0 },
+  { lv: 2, name: '中', color: '#7de0ce', growth: 1.5, mutateBonus: 8, yieldBonus: 10, cost: 250 },
+  { lv: 3, name: '高', color: '#8ac6f8', growth: 2.2, mutateBonus: 18, yieldBonus: 25, cost: 1200 },
+  { lv: 4, name: '极', color: '#f3d284', growth: 3.2, mutateBonus: 32, yieldBonus: 45, cost: 6000 },
+  { lv: 5, name: '仙', color: '#e8a8ff', growth: 4.5, mutateBonus: 50, yieldBonus: 80, cost: 30000 },
 ];
 
-// 四大整体建筑升阶（原基础上 ×10，且四阶与五阶再次翻倍！）
-export const BUILDING_TIERS = [
-  { lv: 1, name: '茅庐', cost: 0, bonusText: '初辟简室，承载基础灵气运转' },
-  { lv: 2, name: '雅筑', cost: 800, bonusText: '青瓦飞檐，本殿收益 +15%，设施承载更稳' },
-  { lv: 3, name: '灵阁', cost: 4000, bonusText: '重檐聚灵，本殿收益 +35%，灵脉共鸣加深' },
-  { lv: 4, name: '玄殿', cost: 40000, bonusText: '琼楼玉宇，本殿收益 +65%，引动周天元气' },
-  { lv: 5, name: '太初仙宫', cost: 200000, bonusText: '九霄仙阙，本殿收益 +110%，臻至玄天极境' },
-];
+// 四大整体殿宇专属古风名称与丰厚升阶收益（Lv.1~Lv.5）
+export const HALL_BUILDING_TIERS = {
+  field: [
+    { lv: 1, name: '竹篱药畦', cost: 0, bonusText: '初辟荒畦，引山泉滋养凡草灵苗' },
+    { lv: 2, name: '青芜药庐', cost: 800, bonusText: '灵田生长 +35% · 变异率 +6% · 额外丰收 +10%' },
+    { lv: 3, name: '翠微聚灵阁', cost: 4000, bonusText: '灵田生长 +80% · 变异率 +15% · 丰收 +22% · 催熟省石 15%' },
+    { lv: 4, name: '琼华百草殿', cost: 40000, bonusText: '灵田生长 +150% · 变异率 +28% · 丰收 +40% · 催熟省石 30%' },
+    { lv: 5, name: '建木造化仙圃', cost: 200000, bonusText: '灵田生长 +260% · 变异率 +45% · 采收保底多产 1 株且 50% 再暴击！' },
+  ],
+  alchemy: [
+    { lv: 1, name: '岩窟丹舍', cost: 0, bonusText: '简陋丹室，承基础丹火与药鼎运转' },
+    { lv: 2, name: '青石丹庐', cost: 800, bonusText: '成丹成功率 +8% · 丹纹极品率 +10% · 炉温渐稳' },
+    { lv: 3, name: '紫烟丹鼎阁', cost: 4000, bonusText: '成丹成功率 +16% · 极品率 +22% · 15% 概率一炉双丹' },
+    { lv: 4, name: '九龙离火殿', cost: 40000, bonusText: '成丹成功率 +26% · 极品率 +38% · 30% 一炉双丹 · 炸炉护药' },
+    { lv: 5, name: '太清九转丹宫', cost: 200000, bonusText: '成丹成功率 +38% · 极品率 +60% · 50% 一炉双丹，丹香成劫！' },
+  ],
+  forge: [
+    { lv: 1, name: '山崖铁棚', cost: 0, bonusText: '倚崖搭棚，仅能锻打寻常法器器胚' },
+    { lv: 2, name: '玄石锻坊', cost: 800, bonusText: '成器成功率 +8% · 每轮器灵温养修复 +2%' },
+    { lv: 3, name: '引雷铸剑阁', cost: 4000, bonusText: '成器成功率 +16% · 每轮温养 +5% · 失败 20% 护住主材' },
+    { lv: 4, name: '万钧神锻殿', cost: 40000, bonusText: '成器成功率 +26% · 每轮温养 +9% · 失败 40% 护主材' },
+    { lv: 5, name: '天工紫霄器宫', cost: 200000, bonusText: '成器成功率 +38% · 每轮温养 +15% · 锻造灵宝自带神韵！' },
+  ],
+  pets: [
+    { lv: 1, name: '竹溪兽栏', cost: 0, bonusText: '竹栅清溪，可容灵宠栖息随侍' },
+    { lv: 2, name: '栖灵小筑', cost: 800, bonusText: '驻守席位 +1 · 协同加速 +25% · 投喂收益 +15%' },
+    { lv: 3, name: '灵泉御兽阁', cost: 4000, bonusText: '驻守席位 +1 · 协同加速 +60% · 投喂 +35% · 每轮自养修为' },
+    { lv: 4, name: '万灵化形殿', cost: 40000, bonusText: '驻守席位 +2 · 协同加速 +110% · 投喂 +60% · 灵宠修为速增' },
+    { lv: 5, name: '太古万兽仙囿', cost: 200000, bonusText: '驻守席位 +3 · 协同加速 +180% · 投喂翻倍，万灵朝宗！' },
+  ],
+};
+
+// 兼容兜底数组
+export const BUILDING_TIERS = HALL_BUILDING_TIERS.field;
+
+export function getBuildingTierInfo(hallId, lv = 1) {
+  const list = HALL_BUILDING_TIERS[hallId] || HALL_BUILDING_TIERS.field;
+  const idx = Math.max(0, Math.min(list.length - 1, (Number(lv) || 1) - 1));
+  return list[idx];
+}
+
+export function getNextBuildingTierInfo(hallId, curLv = 1) {
+  const list = HALL_BUILDING_TIERS[hallId] || HALL_BUILDING_TIERS.field;
+  return list[Number(curLv) || 1] || null;
+}
 
 export const MANOR_RESONANCE = [
-  { lv: 1, title: '一阶 · 初开洞天', desc: '四区齐达 Lv.1：灵田生长基准运转，丹器入门稳固' },
-  { lv: 2, title: '二阶 · 灵脉初成', desc: '四区齐达 Lv.2：全庄园收益 +15%，炼丹/炼器成功率额外 +4%' },
-  { lv: 3, title: '三阶 · 福地洞天', desc: '四区齐达 Lv.3：全庄园收益 +35%，每轮自动反哺主角灵力与道心' },
-  { lv: 4, title: '四阶 · 玄天仙庄', desc: '四区齐达 Lv.4：全庄园收益 +65%，炼丹/炼器成功率额外 +12%' },
-  { lv: 5, title: '五阶 · 太初道域', desc: '四区齐达 Lv.5：全庄园收益 +110%，灵植变异率与高阶成丹率大幅跃升' },
+  { lv: 1, title: '一阶 · 山野灵庐', desc: '四殿齐达 Lv.1：仙庄初辟，四殿基础运转' },
+  { lv: 2, title: '二阶 · 清幽洞府', desc: '四殿齐达 Lv.2：全庄园运转 +25% · 丹器成功率 +6% · 每轮反哺主角灵力 +5' },
+  { lv: 3, title: '三阶 · 福地洞天', desc: '四殿齐达 Lv.3：全庄园运转 +60% · 丹器成功率 +12% · 每轮反哺灵力 +10 与修为 +2' },
+  { lv: 4, title: '四阶 · 玄天仙庄', desc: '四殿齐达 Lv.4：全庄园运转 +110% · 丹器成功率 +20% · 每轮反哺灵力 +18 与修为 +4' },
+  { lv: 5, title: '五阶 · 太初道域', desc: '四殿齐达 Lv.5：全庄园运转 +180% · 丹器 +30% · 灵植变异 +20% · 每轮反哺灵力 +30 与修为 +8！' },
 ];
 
-// 预置小设施从一阶升至九阶的灵石消耗（原基础上 ×10，单位：中品灵石）
+// 预置小设施从一阶升至九阶的灵石消耗（单位：中品灵石）
 export const FACILITY_TIER_COSTS = [0, 0, 150, 450, 1200, 3200, 8000, 20000, 50000, 120000];
 
 // 按草药 1~9 阶区分：灵石催熟 1 轮消耗（单位：中品灵石）与成熟所需总轮数
@@ -50,14 +87,12 @@ export function detectHerbTier(name, desc = '') {
   const n = String(name || '');
   const d = String(desc || '');
   const text = `${n} ${d}`;
-  // 1. 优先识别显式阶位（九阶→一阶）
   const cnMap = { '九阶': 9, '八阶': 8, '七阶': 7, '六阶': 6, '五阶': 5, '四阶': 4, '三阶': 3, '二阶': 2, '一阶': 1 };
   for (const [k, v] of Object.entries(cnMap)) {
     if (text.includes(k)) return v;
   }
   const numM = text.match(/([1-9])\s*阶/);
   if (numM) return Number(numM[1]);
-  // 2. 精准匹配《道渊》官方突破丹药主/辅药阶位
   if (/云界灵芝|赤阳仙茸|玄冰玉莲|界心莲|混沌道果|超脱不死花|仙药/.test(n)) return 9;
   if (/朱雀果|仙界遗种/.test(n)) return 8;
   if (/九转还魂草|血玉参|珑心兰|朱月莲|龙血提/.test(n)) return 7;
@@ -80,42 +115,38 @@ export function getHerbMaxStage(tier) {
   return HERB_MAX_STAGES[t] || 5;
 }
 
-// 四大殿宇各自 5 个可替换设施/器物槽位（预置普通一阶设施，玩家可逐阶升至九阶，也可随时替换为游戏内获得的真实器物）
+// 四大殿宇各自 5 个可替换设施/器物槽位（辅助微调定位，与整体殿宇大升阶区分）
 export const HALL_FACILITY_SLOTS = {
   field: [
-    { id: 'soil', slotName: '灵壤槽', defaultName: '普通黑灵土', defaultDesc: '寻常耕作灵壤，随品阶提升可加快灵植生长进度。' },
-    { id: 'water', slotName: '灌溉灵泉', defaultName: '山泉引水渠', defaultDesc: '基础引水灌溉设施，随品阶提升增加灵植丰收与额外产出几率。' },
-    { id: 'array', slotName: '聚灵阵盘', defaultName: '简陋聚灵阵', defaultDesc: '汇聚周遭游离灵气，随品阶提升提高灵植变异为珍稀灵药的概率。' },
-    { id: 'tool', slotName: '农耕灵具', defaultName: '凡铁灵锄', defaultDesc: '松土除杂与采摘工具，随品阶提升减少灵植损耗并提升采收品质。' },
-    { id: 'shield', slotName: '护园禁制', defaultName: '竹篱防风阵', defaultDesc: '隔绝外邪虫瘴与灵气外泄，随品阶提升稳固高阶灵植药性。' },
+    { id: 'soil', slotName: '灵壤槽', defaultName: '普通黑灵土', defaultDesc: '基础耕作灵壤，每升一阶小幅加快灵植生长（+4%/阶）。' },
+    { id: 'water', slotName: '灌溉灵泉', defaultName: '山泉引水渠', defaultDesc: '基础引水灌溉设施，每升一阶小幅提升灵植丰收几率（+3%/阶）。' },
+    { id: 'array', slotName: '聚灵阵盘', defaultName: '简陋聚灵阵', defaultDesc: '汇聚周遭游离灵气，每升一阶小幅提升珍稀变异率（+2%/阶）。' },
+    { id: 'tool', slotName: '农耕灵具', defaultName: '凡铁灵锄', defaultDesc: '松土除杂与采摘工具，每升一阶小幅提升采收额外产出（+2%/阶）。' },
+    { id: 'shield', slotName: '护园禁制', defaultName: '竹篱防风阵', defaultDesc: '隔绝外邪虫瘴与灵气外泄，稳固高阶灵植药性（+1%变异/阶）。' },
   ],
   alchemy: [
-    { id: 'cauldron', slotName: '主丹炉槽', defaultName: '普通青铜丹炉', defaultDesc: '最基础的凡俗丹炉，随品阶提升稳固炉温并提高成丹成功率。' },
-    { id: 'fire', slotName: '丹火火源', defaultName: '凡木炭火灶', defaultDesc: '基础控火热源，若替换为地火、妖火或天地异火可大幅提升高阶成丹率。' },
-    { id: 'purify', slotName: '提纯器皿', defaultName: '粗瓷滤药钵', defaultDesc: '用于研磨萃取药液杂质，随品阶提升减少废丹损耗并提升丹纹品质。' },
-    { id: 'condense', slotName: '锁香聚灵器', defaultName: '木制凝香罩', defaultDesc: '凝炼丹香药气不散，随品阶提升加快炼丹熟练度积累。' },
-    { id: 'cabinet', slotName: '存药灵柜', defaultName: '普通松木药柜', defaultDesc: '恒温存放采收灵药，随品阶提升防止高阶主药药力流失。' },
+    { id: 'cauldron', slotName: '主丹炉槽', defaultName: '普通青铜丹炉', defaultDesc: '基础凡俗丹炉，每升一阶小幅稳固炉温并提升成丹率（+1.5%/阶）。' },
+    { id: 'fire', slotName: '丹火火源', defaultName: '凡木炭火灶', defaultDesc: '基础控火热源，可替换为地火、妖火或天地异火（+1.5%/阶）。' },
+    { id: 'purify', slotName: '提纯器皿', defaultName: '粗瓷滤药钵', defaultDesc: '萃取药液杂质，每升一阶小幅提升丹纹极品率（+2.5%/阶）。' },
+    { id: 'condense', slotName: '锁香聚灵器', defaultName: '木制凝香罩', defaultDesc: '凝炼丹香药气不散，每升一阶小幅增幅极品率（+2%/阶）。' },
+    { id: 'cabinet', slotName: '存药灵柜', defaultName: '普通松木药柜', defaultDesc: '恒温存放采收灵药，防止高阶主药药力流失（+0.5%成丹/阶）。' },
   ],
   forge: [
-    { id: 'anvil', slotName: '锻造砧台', defaultName: '普通玄铁锻台', defaultDesc: '承接捶打锻造的铁砧，随品阶提升增强法器坯体稳固度与成功率。' },
-    { id: 'flame', slotName: '淬火熔炉', defaultName: '风箱红炭炉', defaultDesc: '熔炼矿石精金的火炉，可替换为地心熔炎或异火熔炉。' },
-    { id: 'hammer', slotName: '锻器神锤', defaultName: '凡铁大锤', defaultDesc: '千锤百炼的锻造工具，随品阶提升激发器胚灵性。' },
-    { id: 'thunder', slotName: '淬灵雷池', defaultName: '冷泉淬火槽', defaultDesc: '用于法宝定型与引雷淬炼，随品阶提升提升高阶法宝成器品阶。' },
-    { id: 'nourish', slotName: '器灵温养阵', defaultName: '基础温养石台', defaultDesc: '每轮自动修复器物栏中受损法宝的损耗度，品阶越高修复越快。' },
+    { id: 'anvil', slotName: '锻造砧台', defaultName: '普通玄铁锻台', defaultDesc: '承接捶打锻造的铁砧，每升一阶小幅提升成器率（+1.5%/阶）。' },
+    { id: 'flame', slotName: '淬火熔炉', defaultName: '风箱红炭炉', defaultDesc: '熔炼矿石精金的火炉，可替换为地心熔炎或异火熔炉（+1.5%/阶）。' },
+    { id: 'hammer', slotName: '锻器神锤', defaultName: '凡铁大锤', defaultDesc: '千锤百炼的锻造工具，每升一阶微幅激发器胚灵性（+1%/阶）。' },
+    { id: 'thunder', slotName: '淬灵雷池', defaultName: '冷泉淬火槽', defaultDesc: '用于法宝定型与引雷淬炼，每升一阶微幅增幅成器品质（+0.5%/阶）。' },
+    { id: 'nourish', slotName: '器灵温养阵', defaultName: '基础温养石台', defaultDesc: '每轮自动修复器物栏受损法宝损耗度（+1%/阶）。' },
   ],
   pets: [
-    { id: 'nest', slotName: '栖灵兽巢', defaultName: '干草木栅栏', defaultDesc: '灵宠休憩栖息之所，随品阶提升逐步增加可同时驻守的灵宠席位。' },
-    { id: 'spring', slotName: '灵宠灵泉', defaultName: '石槽饮水池', defaultDesc: '供灵宠饮用洗练筋骨，随品阶提升加快驻守灵宠带来的灵田生长加成。' },
-    { id: 'bell', slotName: '御兽灵器', defaultName: '普通铜铃铛', defaultDesc: '安抚灵宠心神与传达神念，随品阶提升提升灵宠亲密度获取。' },
-    { id: 'array', slotName: '血脉育兽阵', defaultName: '简易聚气圈', defaultDesc: '温养灵宠妖丹与血脉，随品阶提升每轮额外滋养灵宠灵力。' },
-    { id: 'bowl', slotName: '灵食喂养皿', defaultName: '粗陶食盆', defaultDesc: '盛放灵果灵药喂养灵宠，随品阶提升放大喂食后的亲密与修为收益。' },
+    { id: 'nest', slotName: '栖灵兽巢', defaultName: '干草木栅栏', defaultDesc: '灵宠休憩栖息之所，升至五阶/九阶额外扩增驻守席位。' },
+    { id: 'spring', slotName: '灵宠灵泉', defaultName: '石槽饮水池', defaultDesc: '供灵宠饮用洗练筋骨，每升一阶小幅提升驻守加速（+2%/阶）。' },
+    { id: 'bell', slotName: '御兽灵器', defaultName: '普通铜铃铛', defaultDesc: '安抚灵宠心神与传达神念，小幅增幅投喂亲密收益。' },
+    { id: 'array', slotName: '血脉育兽阵', defaultName: '简易聚气圈', defaultDesc: '温养灵宠妖丹与血脉，每轮微幅滋养驻守灵宠灵力。' },
+    { id: 'bowl', slotName: '灵食喂养皿', defaultName: '粗陶食盆', defaultDesc: '盛放灵果灵药喂养灵宠，每升一阶小幅放大投喂收益（+5%/阶）。' },
   ],
 };
 
-/**
- * 《道渊》v5.5.7 玄天界 一阶至八阶 突破丹药精确配方表
- * 注：世界书仅规定「核心主药」与「常见辅药」名称，未规定份数；突破大境界若无对应突破丹药必遭心魔反噬。
- */
 export const BREAKTHROUGH_RECIPES = [
   {
     id: 'zhuji',
@@ -199,7 +230,6 @@ export const BREAKTHROUGH_RECIPES = [
   },
 ];
 
-// 迎客亭三态情绪快回（每态 5 句）
 export const GIFT_TEMPLATES = {
   friendly: [
     '我含笑取出亲手在玄天仙庄温养多日的「{item}」×{qty}，轻轻递到{target}手中：“此物灵韵纯正，正合你此刻修行所用，莫要推辞。”',
@@ -224,9 +254,6 @@ export const GIFT_TEMPLATES = {
   ],
 };
 
-/**
- * 根据名称、等级、描述推断器物/物品的一阶至九阶品阶
- */
 export function detectItemTier(name, obj) {
   const text = `${name || ''} ${obj?.等级 || ''} ${obj?.品阶 || ''} ${obj?.描述 || ''}`;
   const cnMap = { '九阶': 9, '八阶': 8, '七阶': 7, '六阶': 6, '五阶': 5, '四阶': 4, '三阶': 3, '二阶': 2, '一阶': 1 };

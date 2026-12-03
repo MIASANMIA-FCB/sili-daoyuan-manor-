@@ -420,28 +420,28 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
   border: 1px solid rgba(216,184,120,0.46);
 }
 .hb-stage {
-  position: relative; width: 100%; height: 162px; overflow: hidden;
-  border-bottom: 1px solid rgba(216,184,120,0.24);
+  position: relative; width: 100%; height: 170px; overflow: hidden;
+  border-bottom: 1px solid rgba(216,184,120,0.28);
   background: #071115;
 }
 .hb-stage-img {
-  width: 100%; height: 100%; object-fit: cover; object-position: 76% 46%;
-  transform: scale(1.16); transform-origin: 78% 46%;
-  display: block; filter: contrast(1.05) brightness(0.95);
+  width: 100%; height: 100%; object-fit: cover; object-position: 80% 46%;
+  transform: scale(1.36); transform-origin: 82% 46%;
+  display: block; filter: contrast(1.06) brightness(0.98);
 }
 .hb-stage-grad {
   position: absolute; inset: 0; pointer-events: none;
-  background: linear-gradient(180deg, rgba(6,13,16,0.12) 0%, rgba(6,13,16,0.08) 42%, rgba(7,15,19,0.88) 100%);
+  background: linear-gradient(180deg, rgba(6,13,16,0.08) 0%, rgba(6,13,16,0.06) 44%, rgba(7,15,19,0.88) 100%);
 }
 .hb-zoom-btn {
   position: absolute; top: 10px; right: 10px; z-index: 3;
   padding: 4px 11px; border-radius: 999px; cursor: pointer;
-  border: 1px solid rgba(248,228,184,0.62);
-  background: rgba(7, 15, 19, 0.72); backdrop-filter: blur(8px);
+  border: 1px solid rgba(248,228,184,0.68);
+  background: rgba(7, 15, 19, 0.78); backdrop-filter: blur(8px);
   color: var(--gold-hi); font-family: inherit; font-size: 11px;
   transition: all 0.18s;
 }
-.hb-zoom-btn:hover { background: rgba(216,184,120,0.28); border-color: var(--gold-hi); }
+.hb-zoom-btn:hover { background: rgba(216,184,120,0.32); border-color: var(--gold-hi); }
 .hb-stage-title {
   position: absolute; left: 12px; right: 12px; bottom: 10px; z-index: 3;
   display: flex; align-items: center; gap: 10px; min-width: 0;
@@ -449,6 +449,35 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
 .hb-content {
   padding: 12px 14px 14px 14px;
   display: flex; flex-direction: column; gap: 9px; min-width: 0;
+}
+.hb-resonance-row {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 8px; width: 100%;
+}
+.gongfa-banner {
+  padding: 6px 9px; border-radius: 9px; font-size: 11px; line-height: 1.45;
+  background: rgba(216, 184, 120, 0.11); border: 1px solid rgba(216, 184, 120, 0.36);
+  color: var(--gold-hi);
+}
+.gongfa-banner.is-empty {
+  background: rgba(255, 255, 255, 0.04); border: 1px dashed rgba(216, 184, 120, 0.25);
+  color: var(--sub);
+}
+.gongfa-slot-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  gap: 9px; margin-top: 9px;
+}
+.gongfa-slot-card {
+  border-radius: 11px; padding: 10px 11px;
+  background: rgba(9, 19, 23, 0.78); border: 1px solid rgba(216, 184, 120, 0.28);
+  display: flex; flex-direction: column; gap: 6px; min-width: 0;
+}
+.gongfa-slot-card.is-empty {
+  border-style: dashed; border-color: rgba(255, 255, 255, 0.14); opacity: 0.82;
+}
+.gf-grade-tag {
+  display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 700; white-space: nowrap;
 }
 .hb-action-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
@@ -479,16 +508,22 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
 }
 .herb-art-img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
-/* 殿宇高清大图灯箱 */
+/* 殿宇高清全图灯箱（100% 原比例无裁剪完整赏图） */
 .lightbox-box {
-  position: relative; width: 100%; max-width: 820px; border-radius: 14px; overflow: hidden;
-  border: 1px solid rgba(248,228,184,0.58); background: #071115;
-  box-shadow: 0 24px 68px rgba(0,0,0,0.85);
+  position: relative; width: 100%; max-width: 960px; max-height: 92%;
+  border-radius: 14px; overflow: hidden;
+  border: 1px solid rgba(248,228,184,0.62); background: #050c0f;
+  box-shadow: 0 24px 68px rgba(0,0,0,0.88);
+  display: flex; flex-direction: column;
 }
-.lightbox-img { width: 100%; max-height: 70vh; object-fit: cover; display: block; }
+.lightbox-img {
+  width: 100%; height: auto; max-height: 76vh;
+  object-fit: contain; display: block; background: #050c0f;
+}
 .lightbox-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 10px 14px; background: rgba(8,17,21,0.92); border-top: 1px solid rgba(216,184,120,0.28);
+  padding: 10px 14px; background: rgba(8,17,21,0.94); border-top: 1px solid rgba(216,184,120,0.28);
+  flex-shrink: 0;
 }
 .hb-left { display: flex; align-items: center; gap: 11px; min-width: 0; flex: 1; }
 .hb-seal {

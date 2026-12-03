@@ -4,13 +4,13 @@
 
 import {
   BREAKTHROUGH_RECIPES,
-  BUILDING_TIERS,
   GIFT_TEMPLATES,
   HALL_FACILITY_SLOTS,
   PLOT_SPIRIT_LEVELS,
   PLOT_UNLOCK_COSTS,
   detectHerbTier,
   formatTierLabel,
+  getBuildingTierInfo,
   getHerbAccelerateCost,
 } from '../core/manorData.js';
 import { formatStoneCost, getSlotEffectiveTier } from '../core/manorState.js';
@@ -54,12 +54,18 @@ function renderRootTag(bonuses, hallId) {
   return `<span class="hc-tag gold">✦ ${esc(bonuses.root.grade.label)}${esc(badges[0].label)}</span>`;
 }
 
+function renderGongfaTag(bonuses, hallId) {
+  const gf = bonuses.gongfa?.active?.[hallId];
+  if (!gf) return '';
+  return `<span class="hc-tag" style="color:${gf.grade.color};border-color:${gf.grade.border};background:${gf.grade.bg};">☯ ${esc(gf.grade.label)}·${esc(gf.name)}</span>`;
+}
+
 /* ==================== 1. 灵药园：九亩灵田（纯 3×3 九宫格，点击任意地块弹出操作窗） ==================== */
 export function renderFieldWorkspace(ctx) {
   const { state, bonuses } = ctx;
   const plots = state.plots;
   const readyCount = plots.filter((p, i) => i < state.unlockedCount && p.herb && p.herb.stage >= p.herb.maxStage).length;
-  const bTier = BUILDING_TIERS[(state.buildings.field || 1) - 1] || BUILDING_TIERS[0];
+  const bTier = getBuildingTierInfo('field', state.buildings.field);
 
   const gridHtml = plots
     .map((p, idx) => {
@@ -108,6 +114,7 @@ export function renderFieldWorkspace(ctx) {
         <span class="hc-tag">变异 +${bonuses.fieldMutatePct}%</span>
         ${readyCount > 0 ? `<span class="hc-tag gold">✦ ${readyCount}株成熟</span>` : ''}
         ${renderRootTag(bonuses, 'field')}
+        ${renderGongfaTag(bonuses, 'field')}
       </div>
     </div>
     <div class="glass-box">
@@ -169,7 +176,8 @@ export function renderPlotActionModal(ctx, uiState) {
     const ready = plot.herb.stage >= plot.herb.maxStage;
     const pct = Math.min(100, Math.round((plot.herb.stage / plot.herb.maxStage) * 100));
     const hTier = plot.herb.tier || detectHerbTier(plot.herb.name, plot.herb.desc);
-    const accelCost = getHerbAccelerateCost(hTier);
+    const rawAccelCost = getHerbAccelerateCost(hTier);
+    const accelCost = Math.max(1, Math.round(rawAccelCost * (1 - (bonuses.fieldAccelDiscountPct || 0) / 100)));
     return `
       <div class="swap-box">
         <div class="modal-head">
@@ -263,7 +271,7 @@ export function renderAlchemyWorkspace(ctx, uiState) {
   const hero = stat?.主角 || {};
   const alch = hero.炼丹 || {};
   const bag = hero.储物袋 || {};
-  const bTier = BUILDING_TIERS[(state.buildings.alchemy || 1) - 1] || BUILDING_TIERS[0];
+  const bTier = getBuildingTierInfo('alchemy', state.buildings.alchemy);
 
   const baseRate = Number(alch.成功率 || 0);
   const totalRate = Math.min(99, baseRate + bonuses.alchemySuccessBonus);
@@ -305,8 +313,11 @@ export function renderAlchemyWorkspace(ctx, uiState) {
       <span><b>炼丹房 · Lv.${state.buildings.alchemy} ${esc(bTier.name)}</b></span>
       <div class="compact-tags">
         <span class="hc-tag gold">成功率 ${totalRate}%</span>
+        <span class="hc-tag">丹纹 +${bonuses.alchemyQualityPct}%</span>
+        ${bonuses.alchemyDoublePillChance > 0 ? `<span class="hc-tag gold">双丹 ${bonuses.alchemyDoublePillChance}%</span>` : ''}
         <span class="hc-tag">${esc(alch.阶级 || '未入门')} · 熟练${Number(alch.熟练度 || 0)}%</span>
         ${renderRootTag(bonuses, 'alchemy')}
+        ${renderGongfaTag(bonuses, 'alchemy')}
       </div>
     </div>
 
@@ -371,7 +382,7 @@ export function renderForgeWorkspace(ctx, uiState) {
   const hero = stat?.主角 || {};
   const forge = hero.炼器 || {};
   const artifacts = hero.器物 || {};
-  const bTier = BUILDING_TIERS[(state.buildings.forge || 1) - 1] || BUILDING_TIERS[0];
+  const bTier = getBuildingTierInfo('forge', state.buildings.forge);
 
   const baseRate = Number(forge.成功率 || 0);
   const totalRate = Math.min(99, baseRate + bonuses.forgeSuccessBonus);
@@ -403,7 +414,9 @@ export function renderForgeWorkspace(ctx, uiState) {
       <div class="compact-tags">
         <span class="hc-tag gold">成功率 ${totalRate}%</span>
         <span class="hc-tag">温养 -${bonuses.forgeRepairPerTurn}%/轮</span>
+        ${bonuses.forgeProtectMatChance > 0 ? `<span class="hc-tag gold">护材 ${bonuses.forgeProtectMatChance}%</span>` : ''}
         ${renderRootTag(bonuses, 'forge')}
+        ${renderGongfaTag(bonuses, 'forge')}
       </div>
     </div>
 
@@ -439,7 +452,7 @@ export function renderPetsWorkspace(ctx) {
   const { stat, state, bonuses } = ctx;
   const petsObj = stat?.灵宠 && typeof stat.灵宠 === 'object' ? stat.灵宠 : {};
   const entries = Object.entries(petsObj);
-  const bTier = BUILDING_TIERS[(state.buildings.pets || 1) - 1] || BUILDING_TIERS[0];
+  const bTier = getBuildingTierInfo('pets', state.buildings.pets);
 
   const cards = entries.map(([name, obj]) => {
     const isOn = bonuses.activePets.includes(name);
@@ -473,7 +486,9 @@ export function renderPetsWorkspace(ctx) {
       <div class="compact-tags">
         <span class="hc-tag gold">驻守 ${bonuses.activePets.length}/${bonuses.maxPetSlots} 席</span>
         <span class="hc-tag">灵田加速 +${bonuses.petSpeedBonusPct}%</span>
+        ${bonuses.petFeedBoostPct > 0 ? `<span class="hc-tag">投喂 +${bonuses.petFeedBoostPct}%</span>` : ''}
         ${renderRootTag(bonuses, 'pets')}
+        ${renderGongfaTag(bonuses, 'pets')}
       </div>
     </div>
     <div class="glass-box">

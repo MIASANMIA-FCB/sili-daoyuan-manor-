@@ -79,5 +79,5 @@ export function parseItemTag(desc) {
 }
 
 export function stripItemTag(desc) {
-  return String(desc || '').replace(TAG_RE, '').trim();
+  return String(desc || '').replace(TAG_RE, '').replace(/【\s*功法\s*[:：]\s*[^】\s]*\s*】/g, '').trim();
 }

@@ -7,16 +7,18 @@
 
 import {
   BREAKTHROUGH_RECIPES,
-  BUILDING_TIERS,
   HALL_FACILITY_SLOTS,
   MANOR_RESONANCE,
   PLOT_SPIRIT_LEVELS,
   PLOT_UNLOCK_COSTS,
   detectHerbTier,
   formatTierLabel,
+  getBuildingTierInfo,
   getHerbAccelerateCost,
   getHerbMaxStage,
+  getNextBuildingTierInfo,
 } from '../core/manorData.js';
+import { applyGongfaProficiencyGain } from '../core/gongfaEngine.js';
 import {
   collectSwappableItems,
   computeManorBonuses,
@@ -368,13 +370,13 @@ export class ManorHudController {
       return;
     }
     const nameMap = { field: '灵药园', alchemy: '炼丹房', forge: '炼器房', pets: '灵宠房', gift: '迎客亭' };
-    const tName = lb.hallId === 'gift' ? '临水迎客水榭' : `Lv.${lb.lv} ${BUILDING_TIERS[(lb.lv || 1) - 1]?.name || '茅庐'}`;
+    const tName = lb.hallId === 'gift' ? '临水迎客水榭' : `Lv.${lb.lv} ${getBuildingTierInfo(lb.hallId, lb.lv).name}`;
     modal.innerHTML = `
       <div class="lightbox-box">
         <img class="lightbox-img" src="${getHallImageUrl(lb.hallId, lb.lv)}" alt="${esc(nameMap[lb.hallId] || '殿宇')}" />
         <div class="lightbox-bar">
           <div>
-            <b style="color:var(--gold-hi);font-size:15px;">${esc(nameMap[lb.hallId] || '殿宇')} · ${esc(tName)}</b>
+            <b style="color:var(--gold-hi);font-size:15px;">${esc(nameMap[lb.hallId] || '殿宇')} · ${esc(tName)}（高清完整全景）</b>
           </div>
           <button type="button" class="pill-btn gold" data-close-lightbox="1">关闭赏图</button>
         </div>
@@ -409,7 +411,7 @@ export class ManorHudController {
         lv: state.buildings.field,
         seal: '田',
         name: '灵药园',
-        tier: `Lv.${state.buildings.field} ${BUILDING_TIERS[state.buildings.field - 1]?.name || '茅庐'}`,
+        tier: `Lv.${state.buildings.field} ${getBuildingTierInfo('field', state.buildings.field).name}`,
         desc: '玄天九亩灵田与息壤培育，耗中/上/极品灵石扩垦提纯灵力。',
         tags: [
           { text: `灵田 ${state.unlockedCount}/9`, gold: false },
@@ -421,7 +423,7 @@ export class ManorHudController {
         lv: state.buildings.alchemy,
         seal: '丹',
         name: '炼丹房',
-        tier: `Lv.${state.buildings.alchemy} ${BUILDING_TIERS[state.buildings.alchemy - 1]?.name || '茅庐'}`,
+        tier: `Lv.${state.buildings.alchemy} ${getBuildingTierInfo('alchemy', state.buildings.alchemy).name}`,
         desc: '玄天界一至八阶突破丹方速选开炉，丹炉与异火槽可自由替换。',
         tags: [
           { text: `成功率 ${Math.min(99, Number(alch.成功率 || 0) + bonuses.alchemySuccessBonus)}%`, gold: true },
@@ -433,7 +435,7 @@ export class ManorHudController {
         lv: state.buildings.forge,
         seal: '器',
         name: '炼器房',
-        tier: `Lv.${state.buildings.forge} ${BUILDING_TIERS[state.buildings.forge - 1]?.name || '茅庐'}`,
+        tier: `Lv.${state.buildings.forge} ${getBuildingTierInfo('forge', state.buildings.forge).name}`,
         desc: '开炉锻造与器灵温养自动修复法宝损耗，锻台炉火随心装配。',
         tags: [
           { text: `成功率 ${Math.min(99, Number(forge.成功率 || 0) + bonuses.forgeSuccessBonus)}%`, gold: true },
@@ -445,7 +447,7 @@ export class ManorHudController {
         lv: state.buildings.pets,
         seal: '宠',
         name: '灵宠房',
-        tier: `Lv.${state.buildings.pets} ${BUILDING_TIERS[state.buildings.pets - 1]?.name || '茅庐'}`,
+        tier: `Lv.${state.buildings.pets} ${getBuildingTierInfo('pets', state.buildings.pets).name}`,
         desc: '多只灵宠齐驻加速灵田生长，支持立绘同步与灵物喂养。',
         tags: [
           { text: `驻守 ${bonuses.activePets.length}/${bonuses.maxPetSlots} 席`, gold: bonuses.activePets.length > 0 },
@@ -529,6 +531,11 @@ export class ManorHudController {
           <div class="root-banner">
             ✦ 灵根：<b>${esc(bonuses.root.rawText)}</b>（${esc(bonuses.root.grade.label)} ×${bonuses.root.grade.mult.toFixed(1)}）<br/>
             ${esc(bonuses.root.summaryText)}
+            ${
+              bonuses.gongfa?.totalLearned > 0
+                ? `<br/>☯ 百艺专精功法护道：已激活 <b>${bonuses.gongfa.totalLearned}/5</b> 门`
+                : ''
+            }
           </div>
 
           <div class="hero-stats">
@@ -881,7 +888,8 @@ export class ManorHudController {
         const herb = plot?.herb;
         if (!herb || herb.stage >= herb.maxStage) return;
         const hTier = herb.tier || detectHerbTier(herb.name, herb.desc);
-        const cost = getHerbAccelerateCost(hTier);
+        const rawCost = getHerbAccelerateCost(hTier);
+        const cost = Math.max(1, Math.round(rawCost * (1 - (ctx.bonuses.fieldAccelDiscountPct || 0) / 100)));
         const paid = await spendSpiritStones(cost);
         if (!paid.ok) { showToast(paid.reason, 'warning'); return; }
         const sp = PLOT_SPIRIT_LEVELS[(plot.spiritLv || 1) - 1] || PLOT_SPIRIT_LEVELS[0];
@@ -904,12 +912,17 @@ export class ManorHudController {
         const readyPlots = st.plots.filter((p, i) => i < st.unlockedCount && p.herb && p.herb.stage >= p.herb.maxStage);
         if (!readyPlots.length) return;
         const gains = [];
+        let gfGain = null;
         const res = await mutateMvuData(sd => {
           if (!sd.主角) sd.主角 = {};
           if (!sd.主角.储物袋) sd.主角.储物袋 = {};
           for (const p of readyPlots) {
             const herb = p.herb;
-            const extraYield = Math.random() * 100 < ctx.bonuses.fieldYieldBonusPct ? 1 : 0;
+            const sp = PLOT_SPIRIT_LEVELS[(p.spiritLv || 1) - 1] || PLOT_SPIRIT_LEVELS[0];
+            const totalChance = (ctx.bonuses.fieldYieldBonusPct || 0) + (sp.yieldBonus || 0);
+            const guaranteed = Math.floor(totalChance / 100);
+            const remChance = totalChance % 100;
+            const extraYield = guaranteed + (Math.random() * 100 < remChance ? 1 : 0);
             const yieldQty = 2 + extraYield;
             const outName = herb.mutated ? `极品·${herb.name}` : herb.name;
             const cleanDesc = stripItemTag(herb.desc || '');
@@ -920,6 +933,7 @@ export class ManorHudController {
             sd.主角.储物袋[outName] = { 描述: prev?.描述 || outDesc, 数量: Number(prev?.数量 || 0) + yieldQty };
             gains.push(`${outName}×${yieldQty}`);
           }
+          gfGain = applyGongfaProficiencyGain(sd, 'field', Math.min(3, readyPlots.length));
           return true;
         });
         if (!res.ok) { showToast(res.reason || '一键采收写入储物袋失败', 'warning'); return; }
@@ -931,26 +945,35 @@ export class ManorHudController {
         st.totalHarvested = (st.totalHarvested || 0) + total;
         saveManorState(st);
         this.uiState.plotModalId = null;
-        showToast(`一键采收成功！共入袋：${gains.join('、')}`, 'success');
+        const gfMsg = gfGain ? (gfGain.bottleneck ? `；「${gfGain.name}」已臻瓶颈(99%)待突破` : `；「${gfGain.name}」熟练+${gfGain.gained}`) : '';
+        showToast(`一键采收成功！共入袋：${gains.join('、')}${gfMsg}`, 'success');
         this.render();
         return;
       }
       if (el.dataset.harvestPlot !== undefined) {
         const idx = Number(el.dataset.harvestPlot);
         const st = loadManorState();
-        const herb = st.plots[idx]?.herb;
+        const plot = st.plots[idx];
+        const herb = plot?.herb;
         if (!herb || herb.stage < herb.maxStage) return;
-        const extraYield = Math.random() * 100 < ctx.bonuses.fieldYieldBonusPct ? 1 : 0;
+        const sp = PLOT_SPIRIT_LEVELS[(plot.spiritLv || 1) - 1] || PLOT_SPIRIT_LEVELS[0];
+        const totalChance = (ctx.bonuses.fieldYieldBonusPct || 0) + (sp.yieldBonus || 0);
+        const guaranteed = Math.floor(totalChance / 100);
+        const remChance = totalChance % 100;
+        const extraYield = guaranteed + (Math.random() * 100 < remChance ? 1 : 0);
         const yieldQty = 2 + extraYield;
         const outName = herb.mutated ? `极品·${herb.name}` : herb.name;
+        const cleanDesc = stripItemTag(herb.desc || '');
         const outDesc = herb.mutated
-          ? `${herb.desc || herb.name}（玄天仙庄灵田变异极品，药力远胜寻常）`
+          ? `${cleanDesc || herb.name}（玄天仙庄灵田变异极品，药力远胜寻常）`
           : herb.desc || '玄天仙庄灵田悉心培育而成的成熟灵植';
+        let gfGain = null;
         const res = await mutateMvuData(sd => {
           if (!sd.主角) sd.主角 = {};
           if (!sd.主角.储物袋) sd.主角.储物袋 = {};
           const prev = sd.主角.储物袋[outName];
           sd.主角.储物袋[outName] = { 描述: prev?.描述 || outDesc, 数量: Number(prev?.数量 || 0) + yieldQty };
+          gfGain = applyGongfaProficiencyGain(sd, 'field', 1);
           return true;
         });
         if (!res.ok) { showToast(res.reason || '采收写入储物袋失败', 'warning'); return; }
@@ -958,7 +981,8 @@ export class ManorHudController {
         st.totalHarvested = (st.totalHarvested || 0) + yieldQty;
         saveManorState(st);
         this.uiState.plotModalId = null;
-        showToast(`采收成功！获得「${outName}」×${yieldQty} 已入储物袋`, 'success');
+        const gfMsg = gfGain ? (gfGain.bottleneck ? `；「${gfGain.name}」已臻瓶颈(99%)` : `；「${gfGain.name}」熟练+${gfGain.gained}`) : '';
+        showToast(`采收成功！获得「${outName}」×${yieldQty} 已入储物袋${gfMsg}`, 'success');
         this.render();
         return;
       }
@@ -978,7 +1002,7 @@ export class ManorHudController {
         const hallId = el.dataset.upgBuilding;
         const st = loadManorState();
         const curLv = st.buildings[hallId] || 1;
-        const nextT = BUILDING_TIERS[curLv];
+        const nextT = getNextBuildingTierInfo(hallId, curLv);
         if (!nextT) return;
         const paid = await spendSpiritStones(nextT.cost);
         if (!paid.ok) { showToast(paid.reason, 'warning'); return; }
@@ -1108,6 +1132,7 @@ export class ManorHudController {
               deductedNames.push(k);
             }
           }
+          applyGongfaProficiencyGain(sd, 'alchemy', 1.2);
           return true;
         });
         if (!deductRes.ok) {
@@ -1118,7 +1143,11 @@ export class ManorHudController {
         const cauldron = fac.cauldron.equipped ? `${fac.cauldron.equipped.name}（${stripItemTag(fac.cauldron.equipped.desc)}）` : `${formatTierLabel(fac.cauldron.tier)}青铜丹炉`;
         const fire = fac.fire.equipped ? `${fac.fire.equipped.name}（${stripItemTag(fac.fire.equipped.desc)}）` : `${formatTierLabel(fac.fire.tier)}丹火`;
         const totalRate = Math.min(99, Number(ctx.hero.炼丹?.成功率 || 0) + ctx.bonuses.alchemySuccessBonus);
-        const prompt = `我在玄天仙庄炼丹房静心凝神，催动【${cauldron}】与【${fire}】，结合自身「${ctx.bonuses.root.rawText}」亲和与仙庄丹房阵法（综合炼丹成功率约 ${totalRate}%），按《道渊》丹方投入实有药材【${deductedNames.join('、')}】各1份（已从储物袋扣除），正式开炉炼制${formatTierLabel(recipe.tier)}突破丹药「${recipe.name}」（用于${recipe.realm}）。`;
+        const gfAlch = ctx.bonuses.gongfa?.active?.alchemy;
+        const gfText = gfAlch ? `并运转${gfAlch.grade.label}丹诀《${gfAlch.name}》（${gfAlch.mastery.stageLabel}）` : '';
+        const perkText = ctx.bonuses.alchemyDoublePillChance > 0 ? `（一炉双丹几率约 ${ctx.bonuses.alchemyDoublePillChance}%）` : '';
+        const alchTierName = getBuildingTierInfo('alchemy', ctx.state.buildings.alchemy).name;
+        const prompt = `我在玄天仙庄「${alchTierName}」静心凝神，催动【${cauldron}】与【${fire}】${gfText}，结合自身「${ctx.bonuses.root.rawText}」亲和与丹房阵法（综合炼丹成功率约 ${totalRate}%，丹纹极品率 +${ctx.bonuses.alchemyQualityPct}%）${perkText}，按《道渊》丹方投入实有药材【${deductedNames.join('、')}】各1份（已从储物袋扣除），正式开炉炼制${formatTierLabel(recipe.tier)}突破丹药「${recipe.name}」（用于${recipe.realm}）。`;
         fillOrSendTavernPrompt(prompt, settings.autoSend);
         showToast(`已扣除「${deductedNames.join('、')}」，开炉炼丹指令已${settings.autoSend ? '发送' : '填入输入框'}！`, 'success');
         this.render();
@@ -1140,6 +1169,7 @@ export class ManorHudController {
             bag[k].数量 = Number(bag[k].数量) - 1;
             if (bag[k].数量 <= 0) delete bag[k];
           }
+          applyGongfaProficiencyGain(sd, 'alchemy', 1);
           return true;
         });
         if (!deductRes.ok) {
@@ -1151,7 +1181,10 @@ export class ManorHudController {
         const fire = fac.fire.equipped ? `${fac.fire.equipped.name}（${stripItemTag(fac.fire.equipped.desc)}）` : `${formatTierLabel(fac.fire.tier)}丹火`;
         const totalRate = Math.min(99, Number(ctx.hero.炼丹?.成功率 || 0) + ctx.bonuses.alchemySuccessBonus);
         const pillName = (this.uiState.customPillName || '').trim() || '灵丹';
-        const prompt = `我在玄天仙庄炼丹房催动【${cauldron}】与【${fire}】（综合成功率约 ${totalRate}%），投入储物袋实有灵药【${picked.join('、')}】各1份（已扣除），正式开炉炼制「${pillName}」。`;
+        const gfAlch = ctx.bonuses.gongfa?.active?.alchemy;
+        const gfText = gfAlch ? `并运转${gfAlch.grade.label}丹诀《${gfAlch.name}》` : '';
+        const alchTierName = getBuildingTierInfo('alchemy', ctx.state.buildings.alchemy).name;
+        const prompt = `我在玄天仙庄「${alchTierName}」催动【${cauldron}】与【${fire}】${gfText}（综合成功率约 ${totalRate}%，丹纹极品率 +${ctx.bonuses.alchemyQualityPct}%），投入储物袋实有灵药【${picked.join('、')}】各1份（已扣除），正式开炉炼制「${pillName}」。`;
         this.uiState.customAlchemyMats = [];
         fillOrSendTavernPrompt(prompt, settings.autoSend);
         showToast(`已扣除「${picked.join('、')}」，自由炼丹指令已${settings.autoSend ? '发送' : '填入输入框'}！`, 'success');
@@ -1186,6 +1219,7 @@ export class ManorHudController {
             bag[k].数量 = Number(bag[k].数量) - 1;
             if (bag[k].数量 <= 0) delete bag[k];
           }
+          applyGongfaProficiencyGain(sd, 'forge', 1.2);
           return true;
         });
         if (!deductRes.ok) {
@@ -1197,7 +1231,10 @@ export class ManorHudController {
         const anvil = fac.anvil.equipped ? fac.anvil.equipped.name : `${formatTierLabel(fac.anvil.tier)}玄铁锻台`;
         const flame = fac.flame.equipped ? fac.flame.equipped.name : `${formatTierLabel(fac.flame.tier)}淬火熔炉`;
         const totalRate = Math.min(99, Number(ctx.hero.炼器?.成功率 || 0) + ctx.bonuses.forgeSuccessBonus);
-        const prompt = `我步入玄天仙庄炼器房，以【${anvil}】承坯、引【${flame}】熔炼实有灵材【${picked.join('、')}】各1份（已从储物袋扣除），借自身「${ctx.bonuses.root.rawText}」与炼器房加成（综合成功率约 ${totalRate}%），全力锻造「${name}」。`;
+        const gfForge = ctx.bonuses.gongfa?.active?.forge;
+        const gfText = gfForge ? `并施展${gfForge.grade.label}器典《${gfForge.name}》（${gfForge.mastery.stageLabel}）` : '';
+        const forgeTierName = getBuildingTierInfo('forge', ctx.state.buildings.forge).name;
+        const prompt = `我步入玄天仙庄「${forgeTierName}」，以【${anvil}】承坯、引【${flame}】熔炼实有灵材【${picked.join('、')}】各1份（已从储物袋扣除）${gfText}，借自身「${ctx.bonuses.root.rawText}」与炼器房加成（综合成功率约 ${totalRate}%），全力锻造「${name}」。`;
         this.uiState.forgeSelectedMats = [];
         fillOrSendTavernPrompt(prompt, settings.autoSend);
         showToast(`已扣除「${picked.join('、')}」，锻造指令已${settings.autoSend ? '发送' : '填入输入框'}！`, 'success');
@@ -1247,6 +1284,8 @@ export class ManorHudController {
         const petName = this.uiState.feedPetName;
         if (!itemName || !petName) return;
         let gainedText = '';
+        let gfGain = null;
+        const feedMult = 1 + (ctx.bonuses.petFeedBoostPct || 0) / 100;
         const res = await mutateMvuData(sd => {
           const bag = sd.主角?.储物袋;
           const pet = sd.灵宠?.[petName];
@@ -1254,20 +1293,22 @@ export class ManorHudController {
           const tier = detectHerbTier(itemName, bag[itemName].描述);
           bag[itemName].数量 = Number(bag[itemName].数量) - 1;
           if (bag[itemName].数量 <= 0) delete bag[itemName];
-          const addFavor = Math.min(12, 3 + tier);
-          const addMp = Math.min(40, 12 + tier * 3);
-          const addExp = Math.min(25, 4 + tier * 2);
+          const addFavor = Math.min(20, Math.round((3 + tier) * feedMult));
+          const addMp = Math.min(60, Math.round((12 + tier * 3) * feedMult));
+          const addExp = Math.min(40, Math.round((4 + tier * 2) * feedMult));
           pet.亲密度 = Math.min(100, (Number(pet.亲密度 || 0) || 0) + addFavor);
           pet.灵力 = Math.min(100, (Number(pet.灵力 || 0) || 0) + addMp);
           pet.修为 = Math.min(100, (Number(pet.修为 || 0) || 0) + addExp);
           gainedText = `亲密+${addFavor}、灵力+${addMp}、修为+${addExp}`;
+          gfGain = applyGongfaProficiencyGain(sd, 'pets', 1);
           return true;
         });
         if (!res.ok) { showToast('投喂失败：储物袋物品不足或未找到该灵宠', 'warning'); return; }
         this.uiState.feedPetName = '';
         const prompt = `我在玄天仙庄灵宠房取出「${itemName}」×1 喂给「${petName}」，它欢欣吞服炼化，气息愈发灵动（${gainedText}）。`;
         fillOrSendTavernPrompt(prompt, settings.autoSend);
-        showToast(`投喂「${petName}」成功！${gainedText}`, 'success');
+        const gfMsg = gfGain ? (gfGain.bottleneck ? `；「${gfGain.name}」已臻瓶颈(99%)` : `；「${gfGain.name}」熟练+${gfGain.gained}`) : '';
+        showToast(`投喂「${petName}」成功！${gainedText}${gfMsg}`, 'success');
         this.render();
         return;
       }

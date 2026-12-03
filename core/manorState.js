@@ -1,15 +1,15 @@
 /**
  * 玄天仙庄状态管理、三品灵石经济、防重算回合推进、器物替换与全局增益计算
+ * 收益层次：整体殿宇大升阶(丰厚+质变词条) > 庄园共鸣 > 专精百艺功法 > 灵根共鸣 > 灵田提纯 > 殿内小设施(温和辅助)
  */
 
 import {
-  BUILDING_TIERS,
   FACILITY_TIER_COSTS,
   HALL_FACILITY_SLOTS,
-  MANOR_RESONANCE,
   PLOT_NAMES,
   PLOT_SPIRIT_LEVELS,
   detectItemTier,
+  getBuildingTierInfo,
 } from './manorData.js';
 import {
   getLatestMessageId,
@@ -20,6 +20,7 @@ import {
   writeJson,
 } from './stHostAdapter.js';
 import { analyzeSpiritRoot } from './spiritRootEngine.js';
+import { analyzeSpecializedGongfa } from './gongfaEngine.js';
 import { isItemCompatibleWithSlot } from './slotCompat.js';
 
 function createDefaultFacilities() {
@@ -28,8 +29,8 @@ function createDefaultFacilities() {
     res[hallId] = {};
     for (const s of slots) {
       res[hallId][s.id] = {
-        tier: 1, // 预置普通设施从一阶开始（1~9阶）
-        equipped: null, // 若替换为玩家器物/物品：{ name, source: 'artifact'|'bag', tier, levelText, typeText, desc }
+        tier: 1,
+        equipped: null,
       };
     }
   }
@@ -79,7 +80,6 @@ export function normalizeState(raw) {
       for (const s of slots) {
         const saved = raw.facilities?.[hallId]?.[s.id];
         if (saved && typeof saved === 'object') {
-          // 已装备的器物若不适配该槽位（旧版本误装的令牌等），自动卸下
           const eq = saved.equipped && saved.equipped.name ? saved.equipped : null;
           const eqOk = eq && isItemCompatibleWithSlot(hallId, s.id, eq.name, eq.typeText, eq.desc);
           st.facilities[hallId][s.id] = {
@@ -181,9 +181,6 @@ export async function spendSpiritStones(midUnits) {
   return { ok: true };
 }
 
-/**
- * 读取某个设施槽位的当前有效品阶（1~9阶）
- */
 export function getSlotEffectiveTier(slotState) {
   if (!slotState) return 1;
   if (slotState.equipped) {
@@ -193,86 +190,149 @@ export function getSlotEffectiveTier(slotState) {
 }
 
 /**
- * 综合计算庄园建筑 + 可替换设施(1~9阶) + 灵根共鸣(天地玄黄凡) + 庄园总阶共鸣的全部数值加成
+ * 综合计算：整体殿宇(Lv.1~5丰厚) + 庄园共鸣 + 专精百艺功法 + 灵根共鸣 + 殿内设施(1~9阶温和辅助)
  */
 export function computeManorBonuses(state, statData) {
   const hero = statData?.主角 || {};
   const root = analyzeSpiritRoot(hero);
+  const gongfa = analyzeSpecializedGongfa(hero);
   const manorLv = getManorResonanceLevel(state);
-  const manorBonusPct = [0, 0, 15, 35, 65, 110][manorLv] || 0;
-  const bMult = (lv) => [0, 0, 15, 35, 65, 110][lv] || 0;
+
+  const fLv = state.buildings.field || 1;
+  const aLv = state.buildings.alchemy || 1;
+  const fgLv = state.buildings.forge || 1;
+  const pLv = state.buildings.pets || 1;
+
+  // 1. 庄园总阶共鸣（全庄园大增幅）
+  const manorBonusPct = [0, 0, 25, 60, 110, 180][manorLv] || 0;
+  const manorCraftSuccess = [0, 0, 6, 12, 20, 30][manorLv] || 0;
+  const manorMutateBonus = manorLv >= 5 ? 20 : manorLv >= 4 ? 8 : 0;
+  const manorGlobalGongfa = gongfa.active.manor?.values?.globalPct || 0;
 
   const fTier = (hall, id) => getSlotEffectiveTier(state.facilities?.[hall]?.[id]);
 
-  // 灵药园
-  const fieldGrowthPct =
-    bMult(state.buildings.field) +
+  // 2. 灵药园（整体建筑大加成 + 专精灵植功法 + 灵根 + 殿内小设施温和辅助）
+  const bFieldGrowth = [0, 0, 35, 80, 150, 260][fLv] || 0;
+  const bFieldMutate = [0, 0, 6, 15, 28, 45][fLv] || 0;
+  const bFieldYield = [0, 0, 10, 22, 40, 100][fLv] || 0; // Lv.5 含保底+1 & 50%再暴击
+  const bAccelDiscount = [0, 0, 0, 15, 30, 45][fLv] || 0;
+
+  const gfField = gongfa.active.field?.values || {};
+  const fieldGrowthBase =
+    bFieldGrowth +
     manorBonusPct +
-    (fTier('field', 'soil') - 1) * 10 +
-    root.bonuses.growthPct;
+    manorGlobalGongfa +
+    (fTier('field', 'soil') - 1) * 4 +
+    root.bonuses.growthPct +
+    (gfField.growthPct || 0);
   const fieldMutatePct =
-    (fTier('field', 'array') - 1) * 4 +
-    (state.buildings.field - 1) * 3 +
-    root.bonuses.mutatePct;
+    bFieldMutate +
+    manorMutateBonus +
+    (fTier('field', 'array') - 1) * 2 +
+    (fTier('field', 'shield') - 1) * 1 +
+    root.bonuses.mutatePct +
+    (gfField.mutatePct || 0);
   const fieldYieldBonusPct =
-    (fTier('field', 'water') - 1) * 6 +
-    (fTier('field', 'tool') - 1) * 4 +
-    root.bonuses.yieldBonusChance;
+    bFieldYield +
+    (fTier('field', 'water') - 1) * 3 +
+    (fTier('field', 'tool') - 1) * 2 +
+    root.bonuses.yieldBonusChance +
+    (gfField.doubleHarvestChance || 0);
+  const fieldAccelDiscountPct = Math.min(75, bAccelDiscount + (gfField.accelDiscountPct || 0));
 
-  // 炼丹房
-  const alchemySuccessBonus =
-    (state.buildings.alchemy - 1) * 4 +
-    (manorLv >= 2 ? 4 : 0) + (manorLv >= 4 ? 8 : 0) +
-    (fTier('alchemy', 'cauldron') - 1) * 3 +
-    (fTier('alchemy', 'fire') - 1) * 3 +
-    root.bonuses.alchemySuccess;
-  const alchemyQualityPct =
-    (fTier('alchemy', 'purify') - 1) * 5 +
-    (fTier('alchemy', 'condense') - 1) * 4 +
-    root.bonuses.alchemyQualityPct;
+  // 3. 炼丹房（整体建筑 + 共鸣 + 专精炼丹功法 + 灵根 + 设施温和辅助）
+  const bAlchSuccess = [0, 0, 8, 16, 26, 38][aLv] || 0;
+  const bAlchQuality = [0, 0, 10, 22, 38, 60][aLv] || 0;
+  const bAlchDoublePill = [0, 0, 0, 15, 30, 50][aLv] || 0;
+  const gfAlch = gongfa.active.alchemy?.values || {};
 
-  // 炼器房
-  const forgeSuccessBonus =
-    (state.buildings.forge - 1) * 4 +
-    (manorLv >= 2 ? 4 : 0) + (manorLv >= 4 ? 8 : 0) +
-    (fTier('forge', 'anvil') - 1) * 3 +
-    (fTier('forge', 'flame') - 1) * 3 +
-    (fTier('forge', 'hammer') - 1) * 2 +
-    root.bonuses.forgeSuccess;
-  const forgeRepairPerTurn =
-    1 + (fTier('forge', 'nourish') - 1) * 2 + Math.floor(root.bonuses.nourishBoostPct / 15);
-
-  // 灵宠房
-  const maxPetSlots = Math.min(
-    6,
-    2 + Math.floor((fTier('pets', 'nest') - 1) / 2) + (root.bonuses.extraPetSlot || 0)
+  const alchemySuccessBonus = Math.round(
+    bAlchSuccess +
+    manorCraftSuccess +
+    Math.round(manorGlobalGongfa * 0.25) +
+    (fTier('alchemy', 'cauldron') - 1) * 1.5 +
+    (fTier('alchemy', 'fire') - 1) * 1.5 +
+    (fTier('alchemy', 'cabinet') - 1) * 0.5 +
+    root.bonuses.alchemySuccess +
+    (gfAlch.successPct || 0)
   );
+  const alchemyQualityPct = Math.round(
+    bAlchQuality +
+    (fTier('alchemy', 'purify') - 1) * 2.5 +
+    (fTier('alchemy', 'condense') - 1) * 2 +
+    root.bonuses.alchemyQualityPct +
+    (gfAlch.qualityPct || 0)
+  );
+  const alchemyDoublePillChance = Math.min(85, bAlchDoublePill + (gfAlch.doublePillChance || 0));
+  const alchemyProtectHerbChance = Math.min(85, (aLv >= 4 ? 20 : 0) + (gfAlch.protectMainHerbChance || 0));
+
+  // 4. 炼器房（整体建筑 + 共鸣 + 专精炼器功法 + 灵根 + 设施温和辅助）
+  const bForgeSuccess = [0, 0, 8, 16, 26, 38][fgLv] || 0;
+  const bForgeRepair = [0, 1, 3, 6, 10, 16][fgLv] || 1;
+  const bForgeProtectMat = [0, 0, 0, 20, 40, 55][fgLv] || 0;
+  const gfForge = gongfa.active.forge?.values || {};
+
+  const forgeSuccessBonus = Math.round(
+    bForgeSuccess +
+    manorCraftSuccess +
+    Math.round(manorGlobalGongfa * 0.25) +
+    (fTier('forge', 'anvil') - 1) * 1.5 +
+    (fTier('forge', 'flame') - 1) * 1.5 +
+    (fTier('forge', 'hammer') - 1) * 1 +
+    (fTier('forge', 'thunder') - 1) * 0.5 +
+    root.bonuses.forgeSuccess +
+    (gfForge.successPct || 0)
+  );
+  const forgeRepairPerTurn =
+    bForgeRepair +
+    (fTier('forge', 'nourish') - 1) * 1 +
+    Math.floor(root.bonuses.nourishBoostPct / 15) +
+    (gfForge.repairPerTurn || 0);
+  const forgeProtectMatChance = Math.min(85, bForgeProtectMat + (gfForge.protectMatChance || 0));
+
+  // 5. 灵宠房（整体建筑扩席+协同 + 专精御兽功法 + 灵根 + 设施温和辅助）
+  const bPetExtraSlots = [0, 0, 1, 1, 2, 3][pLv] || 0;
+  const bPetSpeed = [0, 0, 25, 60, 110, 180][pLv] || 0;
+  const bPetFeedBoost = [0, 0, 15, 35, 60, 100][pLv] || 0;
+  const gfPets = gongfa.active.pets?.values || {};
+
+  const nestBonusSlots = fTier('pets', 'nest') >= 9 ? 2 : fTier('pets', 'nest') >= 5 ? 1 : 0;
+  const maxPetSlots = Math.min(8, 2 + bPetExtraSlots + nestBonusSlots + (root.bonuses.extraPetSlot || 0));
   const petsObj = statData?.灵宠 && typeof statData.灵宠 === 'object' ? statData.灵宠 : {};
   const activePets = (state.stationedPets || []).filter(n => Boolean(petsObj[n]));
-  const petSpeedBonusPct =
-    activePets.length * (10 + (fTier('pets', 'spring') - 1) * 4) +
-    (activePets.length > 0 ? root.bonuses.petSpeedPct : 0);
+  const petSpeedBonusPct = activePets.length > 0
+    ? activePets.length * (12 + (fTier('pets', 'spring') - 1) * 2) + bPetSpeed + root.bonuses.petSpeedPct + (gfPets.petSpeedPct || 0)
+    : 0;
+  const petFeedBoostPct = bPetFeedBoost + (fTier('pets', 'bowl') - 1) * 5 + (gfPets.feedBoostPct || 0);
+  const petTurnGrowth = (pLv >= 3 ? pLv - 1 : 0) + (gfPets.turnGrowth || 0);
+  const petTurnFavor = (pLv >= 4 ? 1 : 0) + (gfPets.turnFavor || 0);
 
   return {
     root,
+    gongfa,
     manorLv,
     manorBonusPct,
-    fieldGrowthPct: fieldGrowthPct + petSpeedBonusPct,
+    manorCraftSuccess,
+    fieldGrowthPct: fieldGrowthBase + petSpeedBonusPct,
     fieldMutatePct,
     fieldYieldBonusPct,
+    fieldAccelDiscountPct,
     alchemySuccessBonus,
     alchemyQualityPct,
+    alchemyDoublePillChance,
+    alchemyProtectHerbChance,
     forgeSuccessBonus,
     forgeRepairPerTurn,
+    forgeProtectMatChance,
     maxPetSlots,
     activePets,
     petSpeedBonusPct,
+    petFeedBoostPct,
+    petTurnGrowth,
+    petTurnFavor,
   };
 }
 
-/**
- * 收集玩家 MVU `主角.器物` 与 `主角.储物袋` 中可装入某殿堂设施槽位的器物/物品
- */
 export function collectSwappableItems(statData, hallId, slotDef) {
   const results = [];
   const artifacts = statData?.主角?.器物 || {};
@@ -315,7 +375,7 @@ export function collectSwappableItems(statData, hallId, slotDef) {
 }
 
 /**
- * 回合结算（带楼层 ID 防重算保护：删除/重roll 同一楼层不重复推进）
+ * 回合结算（防重算保护：灵田生长 + 器灵温养 + 庄园共鸣反哺主角 + 灵宠自养成长）
  */
 export async function settleTurnIfNeeded(force = false) {
   const msgId = getLatestMessageId();
@@ -328,7 +388,6 @@ export async function settleTurnIfNeeded(force = false) {
   const statData = mvu?.stat_data || {};
   const bonuses = computeManorBonuses(state, statData);
 
-  // 1. 推进灵田生长
   let maturedNow = 0;
   for (let i = 0; i < state.unlockedCount; i++) {
     const plot = state.plots[i];
@@ -348,11 +407,12 @@ export async function settleTurnIfNeeded(force = false) {
   if (msgId >= 0) state.lastSettledMsgId = msgId;
   saveManorState(state);
 
-  // 2. 器灵温养自动修复受损器物 + 高阶庄园共鸣反哺主角灵力
   let repairedCount = 0;
   const shouldRepair = bonuses.forgeRepairPerTurn > 0;
-  const shouldFeedHero = bonuses.manorLv >= 3;
-  if (shouldRepair || shouldFeedHero) {
+  const shouldFeedHero = bonuses.manorLv >= 2 || (bonuses.gongfa.active.manor?.values?.heroFeedBonus || 0) > 0;
+  const shouldFeedPets = bonuses.activePets.length > 0 && (bonuses.petTurnGrowth > 0 || bonuses.petTurnFavor > 0);
+
+  if (shouldRepair || shouldFeedHero || shouldFeedPets) {
     await mutateMvuData((sd) => {
       if (shouldRepair && sd.主角?.器物 && typeof sd.主角.器物 === 'object') {
         for (const item of Object.values(sd.主角.器物)) {
@@ -363,8 +423,27 @@ export async function settleTurnIfNeeded(force = false) {
           }
         }
       }
-      if (shouldFeedHero && sd.主角 && typeof sd.主角.灵力 === 'number') {
-        sd.主角.灵力 = Math.min(100, sd.主角.灵力 + bonuses.manorLv * 2);
+      if (shouldFeedHero && sd.主角) {
+        const mpGain = ([0, 0, 5, 10, 18, 30][bonuses.manorLv] || 0) + (bonuses.gongfa.active.manor?.values?.heroFeedBonus || 0);
+        const expGain = [0, 0, 0, 2, 4, 8][bonuses.manorLv] || 0;
+        if (mpGain > 0 && typeof sd.主角.灵力 === 'number') {
+          sd.主角.灵力 = Math.min(100, sd.主角.灵力 + mpGain);
+        }
+        if (expGain > 0 && typeof sd.主角.修为 === 'number') {
+          sd.主角.修为 = Math.min(100, sd.主角.修为 + expGain);
+        }
+      }
+      if (shouldFeedPets && sd.灵宠 && typeof sd.灵宠 === 'object') {
+        for (const petName of bonuses.activePets) {
+          const pet = sd.灵宠[petName];
+          if (!pet || typeof pet !== 'object') continue;
+          if (bonuses.petTurnGrowth > 0 && typeof pet.修为 === 'number') {
+            pet.修为 = Math.min(100, pet.修为 + bonuses.petTurnGrowth);
+          }
+          if (bonuses.petTurnFavor > 0 && typeof pet.亲密度 === 'number') {
+            pet.亲密度 = Math.min(100, pet.亲密度 + bonuses.petTurnFavor);
+          }
+        }
       }
       return true;
     });
@@ -377,6 +456,6 @@ export function getFacilityUpgradeCost(nextTier) {
   return FACILITY_TIER_COSTS[nextTier] || 12000;
 }
 
-export function getBuildingUpgradeCost(nextLv) {
-  return BUILDING_TIERS[(nextLv || 2) - 1]?.cost || 0;
+export function getBuildingUpgradeCost(nextLv, hallId = 'field') {
+  return getBuildingTierInfo(hallId, nextLv || 2)?.cost || 0;
 }
