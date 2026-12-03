@@ -89,30 +89,29 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 
-/* 悬浮入口灵珠 */
+/* 悬浮入口灵珠（纯圆形青玉鎏金仙印） */
 .launcher-orb {
   position: fixed; z-index: 2147483500;
-  height: 40px; padding: 0 13px 0 9px; border-radius: 999px;
-  display: flex; align-items: center; gap: 7px; cursor: grab;
-  background: linear-gradient(145deg, var(--bg1), var(--bg0));
-  border: 1px solid rgba(216, 184, 120, 0.65);
-  box-shadow: 0 10px 28px rgba(0,0,0,0.58), inset 0 1px 0 rgba(255,255,255,0.22);
-  color: var(--gold-hi); font-size: 13px; letter-spacing: 1px; white-space: nowrap;
-  user-select: none; touch-action: none; transition: box-shadow 0.2s, border-color 0.2s;
+  width: 46px; height: 46px; padding: 0; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; cursor: grab;
+  background: radial-gradient(circle, var(--bg1), var(--bg0));
+  border: 1.5px solid rgba(216, 184, 120, 0.78);
+  box-shadow: 0 8px 24px rgba(0,0,0,0.62), 0 0 14px rgba(216,184,120,0.22);
+  user-select: none; touch-action: none; transition: box-shadow 0.2s, border-color 0.2s, transform 0.2s;
 }
-.launcher-orb:hover { border-color: var(--gold-hi); box-shadow: 0 0 22px rgba(216,184,120,0.38), 0 10px 28px rgba(0,0,0,0.62); }
+.launcher-orb:hover { border-color: var(--gold-hi); transform: scale(1.06); box-shadow: 0 0 24px rgba(248,228,184,0.45), 0 10px 28px rgba(0,0,0,0.65); }
 .launcher-orb:active { cursor: grabbing; }
 .launcher-seal {
-  width: 28px; height: 28px; border-radius: 50%; flex-shrink: 0; overflow: hidden;
+  width: 100%; height: 100%; border-radius: 50%; overflow: hidden;
   display: flex; align-items: center; justify-content: center;
-  background: radial-gradient(circle at 35% 30%, rgba(248,228,184,0.32), rgba(114,199,184,0.12));
-  border: 1px solid var(--gold); font-size: 12.5px; font-weight: 700; color: var(--gold-hi);
 }
 .launcher-seal img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .launcher-badge {
+  position: absolute; top: -4px; right: -4px;
   min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
   background: linear-gradient(135deg, #f3cf7c, #c89640); color: #161108;
-  font-size: 11px; font-weight: 700; display: none; align-items: center; justify-content: center;
+  border: 1px solid #0b161a;
+  font-size: 10.5px; font-weight: 700; display: none; align-items: center; justify-content: center;
   font-family: ui-monospace, Consolas, monospace;
 }
 
@@ -226,14 +225,14 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
   transition: border-color 0.2s, background 0.2s, box-shadow 0.2s;
 }
 .hall-card-bg {
-  position: absolute; top: 0; right: 0; bottom: 0; width: 66%;
-  object-fit: cover; object-position: center; pointer-events: none; z-index: 0;
-  opacity: 0.56; transition: opacity 0.25s ease, transform 0.35s ease;
-  -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.32) 38%, rgba(0,0,0,0.92) 100%);
-  mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.32) 38%, rgba(0,0,0,0.92) 100%);
+  position: absolute; top: 0; right: 0; bottom: 0; width: 68%;
+  object-fit: cover; object-position: 74% 48%; pointer-events: none; z-index: 0;
+  opacity: 0.72; transition: opacity 0.25s ease, transform 0.35s ease;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.38) 32%, rgba(0,0,0,0.96) 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.38) 32%, rgba(0,0,0,0.96) 100%);
 }
 .hall-card:hover .hall-card-bg, .hall-card.selected .hall-card-bg {
-  opacity: 0.76; transform: scale(1.04);
+  opacity: 0.88; transform: scale(1.04);
 }
 .hall-card > *:not(.hall-card-bg) { position: relative; z-index: 1; }
 .hall-card:hover, .hall-card.selected {
@@ -414,20 +413,58 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
 }
 .hero-banner {
   position: relative;
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
-  border-radius: 13px; padding: 14px 15px; flex-shrink: 0;
+  display: flex; flex-direction: column;
+  border-radius: 13px; padding: 0; flex-shrink: 0;
   max-width: 100%; min-width: 0; overflow: hidden;
-  background: linear-gradient(135deg, rgba(16, 32, 37, 0.88), rgba(9, 18, 22, 0.92));
-  border: 1px solid rgba(216,184,120,0.44);
+  background: linear-gradient(160deg, rgba(14, 28, 33, 0.92), rgba(8, 16, 20, 0.96));
+  border: 1px solid rgba(216,184,120,0.46);
 }
-.hero-banner-bg {
-  position: absolute; top: 0; right: 0; bottom: 0; width: 64%;
-  object-fit: cover; object-position: center; pointer-events: none; z-index: 0;
-  opacity: 0.62;
-  -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.45) 36%, rgba(0,0,0,0.95) 100%);
-  mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.45) 36%, rgba(0,0,0,0.95) 100%);
+.hb-stage {
+  position: relative; width: 100%; height: 162px; overflow: hidden;
+  border-bottom: 1px solid rgba(216,184,120,0.24);
+  background: #071115;
 }
-.hero-banner > *:not(.hero-banner-bg) { position: relative; z-index: 1; }
+.hb-stage-img {
+  width: 100%; height: 100%; object-fit: cover; object-position: 76% 46%;
+  transform: scale(1.16); transform-origin: 78% 46%;
+  display: block; filter: contrast(1.05) brightness(0.95);
+}
+.hb-stage-grad {
+  position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(180deg, rgba(6,13,16,0.12) 0%, rgba(6,13,16,0.08) 42%, rgba(7,15,19,0.88) 100%);
+}
+.hb-zoom-btn {
+  position: absolute; top: 10px; right: 10px; z-index: 3;
+  padding: 4px 11px; border-radius: 999px; cursor: pointer;
+  border: 1px solid rgba(248,228,184,0.62);
+  background: rgba(7, 15, 19, 0.72); backdrop-filter: blur(8px);
+  color: var(--gold-hi); font-family: inherit; font-size: 11px;
+  transition: all 0.18s;
+}
+.hb-zoom-btn:hover { background: rgba(216,184,120,0.28); border-color: var(--gold-hi); }
+.hb-stage-title {
+  position: absolute; left: 12px; right: 12px; bottom: 10px; z-index: 3;
+  display: flex; align-items: center; gap: 10px; min-width: 0;
+}
+.hb-content {
+  padding: 12px 14px 14px 14px;
+  display: flex; flex-direction: column; gap: 9px; min-width: 0;
+}
+.hb-action-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.mat-pick-grid {
+  display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; max-height: 124px;
+  overflow-y: auto; -webkit-overflow-scrolling: touch;
+}
+.mat-pick-btn {
+  padding: 4px 10px; border-radius: 999px; font-size: 11px; cursor: pointer; font-family: inherit;
+  border: 1px solid rgba(255,255,255,0.16); background: rgba(7,14,17,0.7); color: var(--sub);
+  transition: all 0.16s;
+}
+.mat-pick-btn.on {
+  border-color: var(--gold-hi); background: rgba(216,184,120,0.24); color: var(--gold-hi); font-weight: 700;
+}
 
 /* 八大灵植手绘图标容器 */
 .herb-art-wrap {

@@ -77,8 +77,9 @@ export class ManorHudController {
       seedSearch: '',
       selectedRecipeId: BREAKTHROUGH_RECIPES[0].id,
       customPillName: '',
+      customAlchemyMats: [],
       forgeTargetName: '',
-      forgeMaterials: '',
+      forgeSelectedMats: [],
       giftRecKey: '',
       giftItemKey: '',
       giftQty: 1,
@@ -87,7 +88,6 @@ export class ManorHudController {
       giftDraftText: '',
       giftDraftDirty: false,
       swapContext: null, // { hallId, slotId }
-      alchemyAutoDeduct: false,
       feedPetName: '',
       lightbox: null, // { hallId, lv }
     };
@@ -110,8 +110,7 @@ export class ManorHudController {
     const wrap = doc.createElement('div');
     wrap.innerHTML = `
       <div class="launcher-orb" id="dy-orb" title="打开玄天仙庄">
-        <span class="launcher-seal"><img src="${getOrbIconUrl()}" alt="庄" /></span>
-        <span>玄天仙庄</span>
+        <span class="launcher-seal"><img src="${getOrbIconUrl()}" alt="玄天仙庄" /></span>
         <span class="launcher-badge" id="dy-orb-badge">0</span>
       </div>
       <div class="panel-window" id="dy-win">
@@ -189,16 +188,16 @@ export class ManorHudController {
     const defaultTop = Math.max(8, Math.round((vp.height - defaultH) / 2));
 
     // 若已安装魔眼视界，默认悬浮球自动错开避免重叠
-    const defaultOrbLeft = Math.max(10, vp.width - 138);
-    const defaultOrbTop = mysticExists ? Math.min(vp.height - 60, 146) : 86;
+    const defaultOrbLeft = Math.max(10, vp.width - 62);
+    const defaultOrbTop = mysticExists ? Math.min(vp.height - 64, 146) : 86;
 
     // 手机竖屏强制贴合当前视口宽高，避免旧桌面尺寸缓存撑破屏幕导致下半截划不动
     const w = isMobile ? defaultW : Math.min(vp.width - 10, Math.max(330, saved?.w || defaultW));
     const h = isMobile ? defaultH : Math.min(vp.height - 10, Math.max(380, saved?.h || defaultH));
     const left = isMobile ? defaultLeft : Math.max(5, Math.min(vp.width - w - 5, saved?.left ?? defaultLeft));
     const top = isMobile ? defaultTop : Math.max(5, Math.min(vp.height - h - 5, saved?.top ?? defaultTop));
-    const orbLeft = Math.max(6, Math.min(vp.width - 120, saved?.orbLeft ?? defaultOrbLeft));
-    const orbTop = Math.max(6, Math.min(vp.height - 46, saved?.orbTop ?? defaultOrbTop));
+    const orbLeft = Math.max(6, Math.min(vp.width - 54, saved?.orbLeft ?? defaultOrbLeft));
+    const orbTop = Math.max(6, Math.min(vp.height - 54, saved?.orbTop ?? defaultOrbTop));
 
     this.winEl.style.width = `${w}px`;
     this.winEl.style.height = `${h}px`;
@@ -767,7 +766,7 @@ export class ManorHudController {
         return;
       }
 
-      const el = e.target.closest('[data-open-hall],[data-close-l2],[data-switch-hall],[data-switch-subtab],[data-jump-hall],[data-open-plot-modal],[data-close-plot-modal],[data-unlock-plot],[data-upg-plot-sp],[data-plant-item],[data-harvest-plot],[data-harvest-all],[data-accel-plot],[data-uproot-plot],[data-upg-building],[data-upg-fac],[data-unequip-fac],[data-swap-fac],[data-close-swap],[data-equip-swap-idx],[data-select-recipe],[data-start-alchemy],[data-start-custom-alchemy],[data-start-forge],[data-temper-artifact],[data-toggle-pet],[data-feed-pet],[data-close-feed-modal],[data-confirm-feed-pet],[data-open-lightbox],[data-close-lightbox],[data-edit-portrait],[data-pick-rec],[data-gift-mood],[data-gift-next-phrase],[data-confirm-gift]');
+      const el = e.target.closest('[data-open-hall],[data-close-l2],[data-switch-hall],[data-switch-subtab],[data-jump-hall],[data-open-plot-modal],[data-close-plot-modal],[data-unlock-plot],[data-upg-plot-sp],[data-plant-item],[data-harvest-plot],[data-harvest-all],[data-accel-plot],[data-uproot-plot],[data-upg-building],[data-upg-fac],[data-unequip-fac],[data-swap-fac],[data-close-swap],[data-equip-swap-idx],[data-select-recipe],[data-toggle-alch-mat],[data-start-alchemy],[data-start-custom-alchemy],[data-toggle-forge-mat],[data-start-forge],[data-temper-artifact],[data-toggle-pet],[data-feed-pet],[data-close-feed-modal],[data-confirm-feed-pet],[data-open-lightbox],[data-close-lightbox],[data-edit-portrait],[data-pick-rec],[data-gift-mood],[data-gift-next-phrase],[data-confirm-gift]');
       if (!el) return;
 
       const settings = loadSettings();
@@ -1061,82 +1060,148 @@ export class ManorHudController {
         return;
       }
 
-      // 炼丹房工作区
+      // 炼丹房（严格检测并强制扣除储物袋实物）
       if (el.dataset.selectRecipe) {
         this.uiState.selectedRecipeId = el.dataset.selectRecipe;
         this.render();
         return;
       }
-      if (el.dataset.startAlchemy || el.dataset.startCustomAlchemy) {
-        const recipe = el.dataset.startAlchemy
-          ? BREAKTHROUGH_RECIPES.find(r => r.id === el.dataset.startAlchemy)
-          : null;
-        let deductedNote = '';
-        if (recipe && this.uiState.alchemyAutoDeduct) {
-          const deductedNames = [];
-          let missingMain = '';
-          const deductRes = await mutateMvuData(sd => {
-            const bag = sd.主角?.储物袋 || {};
-            const findKey = mName => {
-              if (bag[mName]?.数量 > 0) return mName;
-              for (const [k, v] of Object.entries(bag)) {
-                if (Number(v?.数量 || 0) > 0 && (k.includes(mName) || mName.includes(k))) return k;
-              }
-              return '';
-            };
-            const mainKeys = [];
-            for (const m of recipe.mainMats) {
-              const k = findKey(m);
-              if (!k) { missingMain = m; return false; }
-              mainKeys.push(k);
+      if (el.dataset.toggleAlchMat) {
+        const mat = el.dataset.toggleAlchMat;
+        const arr = this.uiState.customAlchemyMats || [];
+        const i = arr.indexOf(mat);
+        if (i >= 0) arr.splice(i, 1);
+        else arr.push(mat);
+        this.uiState.customAlchemyMats = arr;
+        this.renderLevel2(ctx);
+        return;
+      }
+      if (el.dataset.startAlchemy) {
+        const recipe = BREAKTHROUGH_RECIPES.find(r => r.id === el.dataset.startAlchemy);
+        if (!recipe) return;
+        const deductedNames = [];
+        let missingMain = '';
+        const deductRes = await mutateMvuData(sd => {
+          const bag = sd.主角?.储物袋 || {};
+          const findKey = mName => {
+            if (bag[mName]?.数量 > 0) return mName;
+            for (const [k, v] of Object.entries(bag)) {
+              if (Number(v?.数量 || 0) > 0 && (k.includes(mName) || mName.includes(k))) return k;
             }
-            const auxKeys = [];
-            for (const a of recipe.auxMats) {
-              const k = findKey(a);
-              if (k) auxKeys.push(k);
-            }
-            for (const k of [...mainKeys, ...auxKeys]) {
-              if (bag[k]?.数量 > 0) {
-                bag[k].数量 = Number(bag[k].数量) - 1;
-                if (bag[k].数量 <= 0) delete bag[k];
-                deductedNames.push(k);
-              }
-            }
-            return true;
-          });
-          if (!deductRes.ok) {
-            showToast(missingMain ? `储物袋缺少核心主药「${missingMain}」，未能扣除开炉` : '扣除药材失败', 'warning');
-            return;
+            return '';
+          };
+          const mainKeys = [];
+          for (const m of recipe.mainMats) {
+            const k = findKey(m);
+            if (!k) { missingMain = m; return false; }
+            mainKeys.push(k);
           }
-          deductedNote = `（已从储物袋扣除：${deductedNames.join('、')}各1份）`;
+          const auxKeys = [];
+          for (const a of recipe.auxMats) {
+            const k = findKey(a);
+            if (k) auxKeys.push(k);
+          }
+          for (const k of [...mainKeys, ...auxKeys]) {
+            if (bag[k]?.数量 > 0) {
+              bag[k].数量 = Number(bag[k].数量) - 1;
+              if (bag[k].数量 <= 0) delete bag[k];
+              deductedNames.push(k);
+            }
+          }
+          return true;
+        });
+        if (!deductRes.ok) {
+          showToast(missingMain ? `储物袋缺少核心主药「${missingMain}」，禁止凭空开炉` : '储物袋药材不足，无法开炉', 'warning');
+          return;
         }
         const fac = ctx.state.facilities.alchemy;
         const cauldron = fac.cauldron.equipped ? `${fac.cauldron.equipped.name}（${stripItemTag(fac.cauldron.equipped.desc)}）` : `${formatTierLabel(fac.cauldron.tier)}青铜丹炉`;
         const fire = fac.fire.equipped ? `${fac.fire.equipped.name}（${stripItemTag(fac.fire.equipped.desc)}）` : `${formatTierLabel(fac.fire.tier)}丹火`;
         const totalRate = Math.min(99, Number(ctx.hero.炼丹?.成功率 || 0) + ctx.bonuses.alchemySuccessBonus);
-        const prompt = recipe
-          ? `我在玄天仙庄炼丹房静心凝神，催动【${cauldron}】与【${fire}】，结合自身「${ctx.bonuses.root.rawText}」亲和与仙庄丹房阵法（综合炼丹成功率约 ${totalRate}%），按《道渊》丹方依次投入核心主药【${recipe.mainMats.join('、')}】及辅药【${recipe.auxMats.join('、')}】${deductedNote}，正式开炉炼制${formatTierLabel(recipe.tier)}突破丹药「${recipe.name}」（用于${recipe.realm}）。`
-          : `我在玄天仙庄炼丹房催动【${cauldron}】与【${fire}】（综合成功率约 ${totalRate}%），开始炼制「${this.uiState.customPillName || '灵丹'}」。`;
+        const prompt = `我在玄天仙庄炼丹房静心凝神，催动【${cauldron}】与【${fire}】，结合自身「${ctx.bonuses.root.rawText}」亲和与仙庄丹房阵法（综合炼丹成功率约 ${totalRate}%），按《道渊》丹方投入实有药材【${deductedNames.join('、')}】各1份（已从储物袋扣除），正式开炉炼制${formatTierLabel(recipe.tier)}突破丹药「${recipe.name}」（用于${recipe.realm}）。`;
         fillOrSendTavernPrompt(prompt, settings.autoSend);
-        showToast(
-          (deductedNote ? '已扣除药材，' : '') + (settings.autoSend ? '开炉炼丹指令已发送！' : '开炉炼丹指令已填入酒馆输入框！'),
-          'success'
-        );
-        if (deductedNote) this.render();
+        showToast(`已扣除「${deductedNames.join('、')}」，开炉炼丹指令已${settings.autoSend ? '发送' : '填入输入框'}！`, 'success');
+        this.render();
+        return;
+      }
+      if (el.dataset.startCustomAlchemy) {
+        const picked = (this.uiState.customAlchemyMats || []).slice();
+        if (!picked.length) {
+          showToast('请先从储物袋勾选至少 1 味真实药材，不允许凭空开炉', 'warning');
+          return;
+        }
+        let missing = '';
+        const deductRes = await mutateMvuData(sd => {
+          const bag = sd.主角?.储物袋 || {};
+          for (const k of picked) {
+            if (!bag[k] || Number(bag[k].数量 || 0) < 1) { missing = k; return false; }
+          }
+          for (const k of picked) {
+            bag[k].数量 = Number(bag[k].数量) - 1;
+            if (bag[k].数量 <= 0) delete bag[k];
+          }
+          return true;
+        });
+        if (!deductRes.ok) {
+          showToast(missing ? `储物袋缺少「${missing}」，无法开炉` : '扣除药材失败', 'warning');
+          return;
+        }
+        const fac = ctx.state.facilities.alchemy;
+        const cauldron = fac.cauldron.equipped ? `${fac.cauldron.equipped.name}（${stripItemTag(fac.cauldron.equipped.desc)}）` : `${formatTierLabel(fac.cauldron.tier)}青铜丹炉`;
+        const fire = fac.fire.equipped ? `${fac.fire.equipped.name}（${stripItemTag(fac.fire.equipped.desc)}）` : `${formatTierLabel(fac.fire.tier)}丹火`;
+        const totalRate = Math.min(99, Number(ctx.hero.炼丹?.成功率 || 0) + ctx.bonuses.alchemySuccessBonus);
+        const pillName = (this.uiState.customPillName || '').trim() || '灵丹';
+        const prompt = `我在玄天仙庄炼丹房催动【${cauldron}】与【${fire}】（综合成功率约 ${totalRate}%），投入储物袋实有灵药【${picked.join('、')}】各1份（已扣除），正式开炉炼制「${pillName}」。`;
+        this.uiState.customAlchemyMats = [];
+        fillOrSendTavernPrompt(prompt, settings.autoSend);
+        showToast(`已扣除「${picked.join('、')}」，自由炼丹指令已${settings.autoSend ? '发送' : '填入输入框'}！`, 'success');
+        this.render();
         return;
       }
 
-      // 炼器房工作区
+      // 炼器房（严格检测并强制扣除储物袋真实灵材）
+      if (el.dataset.toggleForgeMat) {
+        const mat = el.dataset.toggleForgeMat;
+        const arr = this.uiState.forgeSelectedMats || [];
+        const i = arr.indexOf(mat);
+        if (i >= 0) arr.splice(i, 1);
+        else arr.push(mat);
+        this.uiState.forgeSelectedMats = arr;
+        this.renderLevel2(ctx);
+        return;
+      }
       if (el.dataset.startForge) {
-        const name = this.uiState.forgeTargetName || '灵器';
-        const mats = this.uiState.forgeMaterials || '储物袋中精选灵材';
+        const picked = (this.uiState.forgeSelectedMats || []).slice();
+        if (!picked.length) {
+          showToast('请先从储物袋勾选至少 1 种真实锻造材料，不允许凭空锻器', 'warning');
+          return;
+        }
+        let missing = '';
+        const deductRes = await mutateMvuData(sd => {
+          const bag = sd.主角?.储物袋 || {};
+          for (const k of picked) {
+            if (!bag[k] || Number(bag[k].数量 || 0) < 1) { missing = k; return false; }
+          }
+          for (const k of picked) {
+            bag[k].数量 = Number(bag[k].数量) - 1;
+            if (bag[k].数量 <= 0) delete bag[k];
+          }
+          return true;
+        });
+        if (!deductRes.ok) {
+          showToast(missing ? `储物袋缺少「${missing}」，无法开炉锻器` : '扣除材料失败', 'warning');
+          return;
+        }
+        const name = (this.uiState.forgeTargetName || '').trim() || '灵器';
         const fac = ctx.state.facilities.forge;
         const anvil = fac.anvil.equipped ? fac.anvil.equipped.name : `${formatTierLabel(fac.anvil.tier)}玄铁锻台`;
         const flame = fac.flame.equipped ? fac.flame.equipped.name : `${formatTierLabel(fac.flame.tier)}淬火熔炉`;
         const totalRate = Math.min(99, Number(ctx.hero.炼器?.成功率 || 0) + ctx.bonuses.forgeSuccessBonus);
-        const prompt = `我步入玄天仙庄炼器房，以【${anvil}】承坯、引【${flame}】熔炼【${mats}】，借自身「${ctx.bonuses.root.rawText}」与炼器房加成（综合成功率约 ${totalRate}%），全力锻造「${name}」。`;
+        const prompt = `我步入玄天仙庄炼器房，以【${anvil}】承坯、引【${flame}】熔炼实有灵材【${picked.join('、')}】各1份（已从储物袋扣除），借自身「${ctx.bonuses.root.rawText}」与炼器房加成（综合成功率约 ${totalRate}%），全力锻造「${name}」。`;
+        this.uiState.forgeSelectedMats = [];
         fillOrSendTavernPrompt(prompt, settings.autoSend);
-        showToast(settings.autoSend ? '已发送锻造指令！' : '锻造指令已填入酒馆输入框！', 'success');
+        showToast(`已扣除「${picked.join('、')}」，锻造指令已${settings.autoSend ? '发送' : '填入输入框'}！`, 'success');
+        this.render();
         return;
       }
       if (el.dataset.temperArtifact) {

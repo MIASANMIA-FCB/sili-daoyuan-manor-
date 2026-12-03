@@ -293,6 +293,13 @@ export function renderAlchemyWorkspace(ctx, uiState) {
     `;
   }).join('');
 
+  const activeMainReady = activeRecipe.mainMats.every(m => getBagQty(bag, m) > 0);
+  const missingMainList = activeRecipe.mainMats.filter(m => getBagQty(bag, m) <= 0);
+  const bagHerbMaterials = Object.entries(bag).filter(
+    ([k, v]) => Number(v?.数量 || 0) > 0 && (isPlantableItem(k, v) || /(灵乳|灵髓|晶液|露|血|木屑|鳞粉|玄黄)/.test(k)) && !/灵石|仙石|令牌|令$|丹$|丸$/.test(k)
+  );
+  const pickedAlchMats = Array.isArray(uiState.customAlchemyMats) ? uiState.customAlchemyMats.filter(m => Number(bag[m]?.数量 || 0) > 0) : [];
+
   return `
     <div class="compact-strip">
       <span><b>炼丹房 · Lv.${state.buildings.alchemy} ${esc(bTier.name)}</b></span>
@@ -309,26 +316,45 @@ export function renderAlchemyWorkspace(ctx, uiState) {
           <div class="sec-title">已选丹方：${esc(activeRecipe.name)}（${formatTierLabel(activeRecipe.tier)}）</div>
           <div class="sec-sub">${esc(activeRecipe.note)}</div>
         </div>
-        <button type="button" class="pill-btn gold" data-start-alchemy="${activeRecipe.id}">✦ 开炉炼丹</button>
+        <button type="button" class="pill-btn gold" data-start-alchemy="${activeRecipe.id}" ${activeMainReady ? '' : 'disabled'}>${
+          activeMainReady ? '✦ 扣药开炉炼丹' : `缺主药：${esc(missingMainList.join('、'))}`
+        }</button>
       </div>
-      <label style="display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-size:11.5px;color:var(--jade-hi);cursor:pointer;">
-        <input type="checkbox" id="dy-alchemy-auto-deduct" ${uiState.alchemyAutoDeduct ? 'checked' : ''} />
-        <span>开炉同时自动从储物袋扣除主药（及已有辅药）各 1 份</span>
-      </label>
+      <div class="sec-sub" style="margin-top:5px;color:${activeMainReady ? 'var(--jade-hi)' : 'var(--crimson)'};">
+        ${
+          activeMainReady
+            ? '✦ 主药齐备：开炉将强制从储物袋扣除核心主药（及已有辅药）各 1 份'
+            : `⚠ 储物袋缺少核心主药「${esc(missingMainList.join('、'))}」，天道法则不允许凭空开炉`
+        }
+      </div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:6px;margin-top:8px;">
         ${equippedList
           .slice(0, 2)
           .map(
             f => `<div class="list-row" style="flex-direction:column;align-items:flex-start;gap:2px;padding:7px 9px;">
               <div style="font-size:11.5px;"><b style="color:var(--gold-hi);">${esc(f.slotName)}：${esc(f.name)}</b> <span class="hc-tag gold">${f.tierLabel}</span></div>
-              <div class="list-row-desc">${esc(f.desc)}</div>
+              <div class="list-row-desc">${esc(stripItemTag(f.desc))}</div>
             </div>`
           )
           .join('')}
       </div>
-      <div style="display:flex;gap:7px;margin-top:9px;flex-wrap:wrap;">
-        <input type="text" class="g-input" id="dy-custom-pill-name" style="flex:1;min-width:160px;" value="${esc(uiState.customPillName || '')}" placeholder="自由炼丹：输入丹药名与材料..." />
-        <button type="button" class="pill-btn" data-start-custom-alchemy="1">自由开炉</button>
+      <hr style="border:0;border-top:1px solid rgba(255,255,255,0.08);margin:10px 0;"/>
+      <div class="sec-sub">自由炼丹（须勾选储物袋真实药材，开炉强制扣除所选材料各 1 份）：</div>
+      <div class="mat-pick-grid">
+        ${
+          bagHerbMaterials.length
+            ? bagHerbMaterials
+                .map(([k, v]) => {
+                  const on = pickedAlchMats.includes(k);
+                  return `<button type="button" class="mat-pick-btn ${on ? 'on' : ''}" data-toggle-alch-mat="${esc(k)}">${on ? '✓ ' : ''}${esc(k)} ×${v.数量}</button>`;
+                })
+                .join('')
+            : '<span class="sec-sub" style="color:var(--muted);">储物袋暂无可用于炼丹的真实灵药材料</span>'
+        }
+      </div>
+      <div style="display:flex;gap:7px;margin-top:8px;flex-wrap:wrap;">
+        <input type="text" class="g-input" id="dy-custom-pill-name" style="flex:1;min-width:150px;" value="${esc(uiState.customPillName || '')}" placeholder="输入欲炼丹药名（如：培元丹）" />
+        <button type="button" class="pill-btn gold" data-start-custom-alchemy="1" ${pickedAlchMats.length ? '' : 'disabled'}>✦ 扣材自由开炉 (${pickedAlchMats.length}味)</button>
       </div>
     </div>
 
@@ -365,6 +391,12 @@ export function renderForgeWorkspace(ctx, uiState) {
     </div>`;
   });
 
+  const bag = hero.储物袋 || {};
+  const bagForgeMaterials = Object.entries(bag).filter(
+    ([k, v]) => Number(v?.数量 || 0) > 0 && !/灵石|仙石|令牌|腰牌|玉牌|令$|丹$|丸$|散$|功法|秘籍|玉简|储物/.test(k)
+  );
+  const pickedForgeMats = Array.isArray(uiState.forgeSelectedMats) ? uiState.forgeSelectedMats.filter(m => Number(bag[m]?.数量 || 0) > 0) : [];
+
   return `
     <div class="compact-strip">
       <span><b>炼器房 · Lv.${state.buildings.forge} ${esc(bTier.name)}</b></span>
@@ -376,11 +408,22 @@ export function renderForgeWorkspace(ctx, uiState) {
     </div>
 
     <div class="glass-box">
-      <div class="sec-title">开炉锻造新器</div>
-      <div style="display:flex;gap:7px;margin-top:8px;flex-wrap:wrap;">
-        <input type="text" class="g-input" id="dy-forge-name" style="flex:1;min-width:140px;" value="${esc(uiState.forgeTargetName || '')}" placeholder="欲锻造法宝名称（如：青莲灵剑）" />
-        <input type="text" class="g-input" id="dy-forge-mats" style="flex:1.2;min-width:150px;" value="${esc(uiState.forgeMaterials || '')}" placeholder="投入材料（如：天外陨铁）" />
-        <button type="button" class="pill-btn gold" data-start-forge="1">✦ 开炉锻器</button>
+      <div class="sec-title">开炉锻造新器（须勾选储物袋真实灵材，强制扣除各 1 份）</div>
+      <div class="mat-pick-grid">
+        ${
+          bagForgeMaterials.length
+            ? bagForgeMaterials
+                .map(([k, v]) => {
+                  const on = pickedForgeMats.includes(k);
+                  return `<button type="button" class="mat-pick-btn ${on ? 'on' : ''}" data-toggle-forge-mat="${esc(k)}">${on ? '✓ ' : ''}${esc(k)} ×${v.数量}</button>`;
+                })
+                .join('')
+            : '<span class="sec-sub" style="color:var(--muted);">储物袋暂无可用于锻造的真实灵材，无法凭空开炉</span>'
+        }
+      </div>
+      <div style="display:flex;gap:7px;margin-top:9px;flex-wrap:wrap;">
+        <input type="text" class="g-input" id="dy-forge-name" style="flex:1;min-width:150px;" value="${esc(uiState.forgeTargetName || '')}" placeholder="欲锻造法宝名称（如：青莲灵剑）" />
+        <button type="button" class="pill-btn gold" data-start-forge="1" ${pickedForgeMats.length ? '' : 'disabled'}>✦ 扣材开炉锻器 (${pickedForgeMats.length}种)</button>
       </div>
     </div>
 

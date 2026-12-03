@@ -45,43 +45,50 @@ export function renderHallHeroBanner(hallId, state, bonuses, gauges = []) {
 
   return `
     <div class="hero-banner">
-      <img class="hero-banner-bg" src="${bgUrl}" alt="${meta.title}" loading="lazy" />
-      <div class="hb-left">
-        <div class="hb-seal">${meta.seal}</div>
-        <div>
-          <div class="sec-title">${meta.title} · Lv.${lv} ${esc(curT.name)}</div>
-          <div class="sec-sub">${esc(curT.bonusText)}</div>
-          ${
-            rootBadges.length
-              ? `<div class="root-banner" style="margin-top:6px;">✦ ${esc(bonuses.root.grade.label)}灵根共鸣：${rootBadges
-                  .map(b => `${esc(b.label)}（${esc(b.effectText)}）`)
-                  .join(' · ')}</div>`
-              : ''
-          }
+      <div class="hb-stage">
+        <img class="hb-stage-img" src="${bgUrl}" alt="${meta.title}" loading="lazy" />
+        <div class="hb-stage-grad"></div>
+        <button type="button" class="hb-zoom-btn" data-open-lightbox="${hallId}:${lv}">✦ 赏全图</button>
+        <div class="hb-stage-title">
+          <div class="hb-seal">${meta.seal}</div>
+          <div style="min-width:0;flex:1;">
+            <div class="sec-title" style="text-shadow:0 2px 10px rgba(0,0,0,0.9);">${meta.title} · Lv.${lv} ${esc(curT.name)}</div>
+            <div class="sec-sub" style="color:#d6e4e1;text-shadow:0 1px 6px rgba(0,0,0,0.9);">${esc(curT.bonusText)}</div>
+          </div>
         </div>
       </div>
-      <div class="btn-row" style="margin-top:0;">
-        <button type="button" class="pill-btn" data-open-lightbox="${hallId}:${lv}">赏大图</button>
+
+      <div class="hb-content">
         ${
-          nextT
-            ? `<button type="button" class="pill-btn gold" data-upg-building="${hallId}">晋升「${esc(nextT.name)}」· ${formatStoneCost(nextT.cost)}</button>`
-            : `<span class="res-pill">✦ 太初仙宫极境</span>`
+          rootBadges.length
+            ? `<div class="root-banner" style="width:100%;">✦ ${esc(bonuses.root.grade.label)}灵根共鸣：${rootBadges
+                .map(b => `${esc(b.label)}（${esc(b.effectText)}）`)
+                .join(' · ')}</div>`
+            : ''
+        }
+        <div class="hb-action-row">
+          <span class="sec-sub">提升整体殿宇品阶，四区齐升触发庄园总阶共鸣</span>
+          ${
+            nextT
+              ? `<button type="button" class="pill-btn gold" data-upg-building="${hallId}">晋升「${esc(nextT.name)}」· ${formatStoneCost(nextT.cost)}</button>`
+              : `<span class="res-pill">✦ 太初仙宫极境</span>`
+          }
+        </div>
+        ${
+          gauges.length
+            ? `<div class="gauge-grid" style="width:100%;margin-top:2px;">
+                ${gauges
+                  .map(
+                    g => `<div class="gauge-item">
+                      <div class="gauge-row"><span>${esc(g.label)}</span><b>${esc(g.valText)}</b></div>
+                      <div class="gauge-track"><div class="gauge-fill ${g.gold ? 'gold' : ''}" style="width:${Math.min(100, Math.max(4, g.pct))}%;"></div></div>
+                    </div>`
+                  )
+                  .join('')}
+              </div>`
+            : ''
         }
       </div>
-      ${
-        gauges.length
-          ? `<div class="gauge-grid" style="width:100%;">
-              ${gauges
-                .map(
-                  g => `<div class="gauge-item">
-                    <div class="gauge-row"><span>${esc(g.label)}</span><b>${esc(g.valText)}</b></div>
-                    <div class="gauge-track"><div class="gauge-fill ${g.gold ? 'gold' : ''}" style="width:${Math.min(100, Math.max(4, g.pct))}%;"></div></div>
-                  </div>`
-                )
-                .join('')}
-            </div>`
-          : ''
-      }
     </div>
   `;
 }
