@@ -103,11 +103,12 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
 .launcher-orb:hover { border-color: var(--gold-hi); box-shadow: 0 0 22px rgba(216,184,120,0.38), 0 10px 28px rgba(0,0,0,0.62); }
 .launcher-orb:active { cursor: grabbing; }
 .launcher-seal {
-  width: 24px; height: 24px; border-radius: 50%; flex-shrink: 0;
+  width: 28px; height: 28px; border-radius: 50%; flex-shrink: 0; overflow: hidden;
   display: flex; align-items: center; justify-content: center;
   background: radial-gradient(circle at 35% 30%, rgba(248,228,184,0.32), rgba(114,199,184,0.12));
   border: 1px solid var(--gold); font-size: 12.5px; font-weight: 700; color: var(--gold-hi);
 }
+.launcher-seal img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .launcher-badge {
   min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
   background: linear-gradient(135deg, #f3cf7c, #c89640); color: #161108;
@@ -221,9 +222,20 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
   position: relative; border-radius: 12px; padding: 11px 13px; cursor: pointer; flex-shrink: 0;
   background: var(--card); border: 1px solid rgba(216,184,120,0.24);
   box-shadow: inset 0 1px 0 rgba(255,255,255,0.1);
-  display: flex; flex-direction: column; gap: 6px;
+  display: flex; flex-direction: column; gap: 6px; overflow: hidden;
   transition: border-color 0.2s, background 0.2s, box-shadow 0.2s;
 }
+.hall-card-bg {
+  position: absolute; top: 0; right: 0; bottom: 0; width: 66%;
+  object-fit: cover; object-position: center; pointer-events: none; z-index: 0;
+  opacity: 0.56; transition: opacity 0.25s ease, transform 0.35s ease;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.32) 38%, rgba(0,0,0,0.92) 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.32) 38%, rgba(0,0,0,0.92) 100%);
+}
+.hall-card:hover .hall-card-bg, .hall-card.selected .hall-card-bg {
+  opacity: 0.76; transform: scale(1.04);
+}
+.hall-card > *:not(.hall-card-bg) { position: relative; z-index: 1; }
 .hall-card:hover, .hall-card.selected {
   background: var(--card-hi); border-color: var(--gold-hi);
   box-shadow: 0 0 18px rgba(216,184,120,0.22), inset 0 1px 0 rgba(255,255,255,0.2);
@@ -401,11 +413,45 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
   box-shadow: inset 0 1px 0 rgba(255,255,255,0.12);
 }
 .hero-banner {
+  position: relative;
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
-  border-radius: 13px; padding: 12px 14px; flex-shrink: 0;
+  border-radius: 13px; padding: 14px 15px; flex-shrink: 0;
   max-width: 100%; min-width: 0; overflow: hidden;
-  background: linear-gradient(135deg, rgba(18, 36, 41, 0.82), rgba(9, 18, 22, 0.86));
-  border: 1px solid rgba(216,184,120,0.42);
+  background: linear-gradient(135deg, rgba(16, 32, 37, 0.88), rgba(9, 18, 22, 0.92));
+  border: 1px solid rgba(216,184,120,0.44);
+}
+.hero-banner-bg {
+  position: absolute; top: 0; right: 0; bottom: 0; width: 64%;
+  object-fit: cover; object-position: center; pointer-events: none; z-index: 0;
+  opacity: 0.62;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.45) 36%, rgba(0,0,0,0.95) 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.45) 36%, rgba(0,0,0,0.95) 100%);
+}
+.hero-banner > *:not(.hero-banner-bg) { position: relative; z-index: 1; }
+
+/* 八大灵植手绘图标容器 */
+.herb-art-wrap {
+  border-radius: 10px; overflow: hidden; flex-shrink: 0;
+  border: 1px solid rgba(114,199,184,0.45);
+  background: #081317;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.45);
+}
+.herb-art-wrap.is-ready {
+  border-color: var(--gold-hi);
+  box-shadow: 0 0 14px rgba(248,228,184,0.42);
+}
+.herb-art-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+/* 殿宇高清大图灯箱 */
+.lightbox-box {
+  position: relative; width: 100%; max-width: 820px; border-radius: 14px; overflow: hidden;
+  border: 1px solid rgba(248,228,184,0.58); background: #071115;
+  box-shadow: 0 24px 68px rgba(0,0,0,0.85);
+}
+.lightbox-img { width: 100%; max-height: 70vh; object-fit: cover; display: block; }
+.lightbox-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px; background: rgba(8,17,21,0.92); border-top: 1px solid rgba(216,184,120,0.28);
 }
 .hb-left { display: flex; align-items: center; gap: 11px; min-width: 0; flex: 1; }
 .hb-seal {

@@ -16,6 +16,8 @@ import {
   getSlotEffectiveTier,
 } from '../core/manorState.js';
 import { getHallRootBadges } from '../core/spiritRootEngine.js';
+import { stripItemTag } from '../core/itemTagParser.js';
+import { getHallImageUrl } from './assetRegistry.js';
 
 export function esc(s) {
   return String(s ?? '')
@@ -39,8 +41,11 @@ export function renderHallHeroBanner(hallId, state, bonuses, gauges = []) {
   const nextT = BUILDING_TIERS[lv] || null;
   const rootBadges = getHallRootBadges(bonuses.root, hallId);
 
+  const bgUrl = getHallImageUrl(hallId, lv);
+
   return `
     <div class="hero-banner">
+      <img class="hero-banner-bg" src="${bgUrl}" alt="${meta.title}" loading="lazy" />
       <div class="hb-left">
         <div class="hb-seal">${meta.seal}</div>
         <div>
@@ -55,11 +60,12 @@ export function renderHallHeroBanner(hallId, state, bonuses, gauges = []) {
           }
         </div>
       </div>
-      <div>
+      <div class="btn-row" style="margin-top:0;">
+        <button type="button" class="pill-btn" data-open-lightbox="${hallId}:${lv}">赏大图</button>
         ${
           nextT
             ? `<button type="button" class="pill-btn gold" data-upg-building="${hallId}">晋升「${esc(nextT.name)}」· ${formatStoneCost(nextT.cost)}</button>`
-            : `<span class="res-pill">✦ 本殿已臻太初仙宫极境</span>`
+            : `<span class="res-pill">✦ 太初仙宫极境</span>`
         }
       </div>
       ${
@@ -90,7 +96,7 @@ export function renderFacilityConfigTab(hallId, state, bonuses, gauges = []) {
       const isCustom = Boolean(st.equipped && st.equipped.name);
       const effTier = getSlotEffectiveTier(st);
       const itemName = isCustom ? st.equipped.name : slot.defaultName;
-      const itemDesc = isCustom ? st.equipped.desc || '按原物描述生效' : slot.defaultDesc;
+      const itemDesc = isCustom ? stripItemTag(st.equipped.desc || '按原物描述生效') : slot.defaultDesc;
       const nextTier = effTier < 9 ? effTier + 1 : 0;
       const upgCost = nextTier ? getFacilityUpgradeCost(nextTier) : 0;
 

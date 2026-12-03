@@ -10,6 +10,7 @@ import {
   loadManorState,
   settleTurnIfNeeded,
 } from './core/manorState.js';
+import { clearItemTaggingPrompt, syncItemTaggingPrompt } from './core/promptInjector.js';
 import {
   getHostDocument,
   getHostWindow,
@@ -123,6 +124,7 @@ export async function initDaoyuanManorExtension() {
   const hud = new ManorHudController();
   hud.mount();
   await mountExtensionSettings(hud);
+  syncItemTaggingPrompt();
 
   const unsub = subscribeHostEvents(
     async () => {
@@ -130,8 +132,12 @@ export async function initDaoyuanManorExtension() {
       if (res?.maturedNow > 0) {
         showToast(`玄天仙庄有 ${res.maturedNow} 株灵植成熟可采收！`, 'success');
       }
+      syncItemTaggingPrompt();
     },
-    () => hud.render()
+    () => {
+      syncItemTaggingPrompt();
+      hud.render();
+    }
   );
 
   // 暴露轻量全局 API 供调试或其他插件联动
@@ -150,6 +156,7 @@ export async function initDaoyuanManorExtension() {
 
   hw[CLEANUP_KEY] = () => {
     unsub();
+    clearItemTaggingPrompt();
     hud.destroy();
     getHostDocument().getElementById('dy-manor-ext-settings-root')?.remove();
     delete hw.DaoyuanManor;

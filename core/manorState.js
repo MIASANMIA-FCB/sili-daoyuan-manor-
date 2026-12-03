@@ -81,7 +81,7 @@ export function normalizeState(raw) {
         if (saved && typeof saved === 'object') {
           // 已装备的器物若不适配该槽位（旧版本误装的令牌等），自动卸下
           const eq = saved.equipped && saved.equipped.name ? saved.equipped : null;
-          const eqOk = eq && isItemCompatibleWithSlot(hallId, s.id, eq.name, eq.typeText);
+          const eqOk = eq && isItemCompatibleWithSlot(hallId, s.id, eq.name, eq.typeText, eq.desc);
           st.facilities[hallId][s.id] = {
             tier: Math.max(1, Math.min(9, Number(saved.tier) || 1)),
             equipped: eqOk ? eq : null,
@@ -282,7 +282,8 @@ export function collectSwappableItems(statData, hallId, slotDef) {
   for (const [name, obj] of Object.entries(artifacts)) {
     if (!obj || typeof obj !== 'object') continue;
     const typeText = String(obj.类型 || '');
-    if (!isItemCompatibleWithSlot(hallId, slotId, name, typeText)) continue;
+    const desc = String(obj.描述 || '暂无描述');
+    if (!isItemCompatibleWithSlot(hallId, slotId, name, typeText, desc)) continue;
     results.push({
       name,
       source: 'artifact',
@@ -290,13 +291,14 @@ export function collectSwappableItems(statData, hallId, slotDef) {
       tier: detectItemTier(name, obj),
       levelText: String(obj.等级 || ''),
       typeText,
-      desc: String(obj.描述 || '暂无描述'),
+      desc,
     });
   }
 
   for (const [name, obj] of Object.entries(bag)) {
     if (!obj || typeof obj !== 'object' || Number(obj.数量 || 0) <= 0) continue;
-    if (!isItemCompatibleWithSlot(hallId, slotId, name, '')) continue;
+    const desc = String(obj.描述 || '暂无描述');
+    if (!isItemCompatibleWithSlot(hallId, slotId, name, '', desc)) continue;
     results.push({
       name,
       source: 'bag',
@@ -304,7 +306,7 @@ export function collectSwappableItems(statData, hallId, slotDef) {
       tier: detectItemTier(name, obj),
       levelText: '',
       typeText: '',
-      desc: String(obj.描述 || '暂无描述'),
+      desc,
     });
   }
 

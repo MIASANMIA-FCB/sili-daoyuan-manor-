@@ -9,10 +9,13 @@ import {
   HALL_FACILITY_SLOTS,
   PLOT_SPIRIT_LEVELS,
   PLOT_UNLOCK_COSTS,
+  detectHerbTier,
   formatTierLabel,
+  getHerbAccelerateCost,
 } from '../core/manorData.js';
 import { formatStoneCost, getSlotEffectiveTier } from '../core/manorState.js';
 import { getHallRootBadges } from '../core/spiritRootEngine.js';
+import { stripItemTag } from '../core/itemTagParser.js';
 import { isPlantableItem, renderHerbSvg } from './herbIcons.js';
 import { resolveEntityPortrait } from './portraitManager.js';
 import { esc } from './facilityUpgradeView.js';
@@ -109,8 +112,15 @@ export function renderFieldWorkspace(ctx) {
     </div>
     <div class="glass-box">
       <div class="slot-head" style="margin-bottom:8px;">
-        <span class="sec-title">玄天九亩灵田</span>
-        <span class="sec-sub">轻点任意地块即可弹窗播种 / 提纯 / 采收</span>
+        <div>
+          <span class="sec-title">玄天九亩灵田</span>
+          <div class="sec-sub">轻点任意地块即可弹窗播种 / 催熟 / 提纯 / 采收</div>
+        </div>
+        ${
+          readyCount > 0
+            ? `<button type="button" class="pill-btn gold" data-harvest-all="1">✦ 一键采收 (${readyCount}株)</button>`
+            : ''
+        }
       </div>
       <div class="plots-grid">${gridHtml}</div>
     </div>
@@ -158,6 +168,8 @@ export function renderPlotActionModal(ctx, uiState) {
   if (plot.herb) {
     const ready = plot.herb.stage >= plot.herb.maxStage;
     const pct = Math.min(100, Math.round((plot.herb.stage / plot.herb.maxStage) * 100));
+    const hTier = plot.herb.tier || detectHerbTier(plot.herb.name, plot.herb.desc);
+    const accelCost = getHerbAccelerateCost(hTier);
     return `
       <div class="swap-box">
         <div class="modal-head">
@@ -165,9 +177,10 @@ export function renderPlotActionModal(ctx, uiState) {
           <button type="button" class="t-btn sq" data-close-plot-modal="1">×</button>
         </div>
         <div style="display:flex;align-items:center;gap:12px;">
-          ${renderHerbSvg(plot.herb.name, plot.herb.desc, ready)}
+          ${renderHerbSvg(plot.herb.name, plot.herb.desc, ready, 64)}
           <div style="flex:1;min-width:0;">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span class="hc-tag gold">${formatTierLabel(hTier)}灵植</span>
               <span class="slot-tier" style="color:${sp.color};border-color:${sp.color};">灵力·${sp.name} (Lv.${sp.lv}/5)</span>
               ${plot.herb.mutated ? '<span class="hc-tag gold">✦ 变异极品</span>' : ''}
             </div>
@@ -187,14 +200,14 @@ export function renderPlotActionModal(ctx, uiState) {
           ${
             ready
               ? `<button type="button" class="pill-btn gold" data-harvest-plot="${idx}">✦ 采收灵植入袋</button>`
-              : ''
+              : `<button type="button" class="pill-btn gold" data-accel-plot="${idx}">✦ 灵石催熟1轮 · ${formatStoneCost(accelCost)}</button>`
           }
         </div>
       </div>
     `;
   }
 
-  // 空置灵田：严格只列出真正的可种植灵植（已彻底移除“显示全部”）
+  // 空置灵田：严格只列出真正的可种植灵植（AI 打标优先 + 严格规则兜底）
   const plantableItems = Object.entries(bag)
     .filter(([k, v]) => Number(v?.数量 || 0) > 0 && isPlantableItem(k, v))
     .filter(([k]) => !uiState.seedSearch || k.includes(uiState.seedSearch));
@@ -209,7 +222,7 @@ export function renderPlotActionModal(ctx, uiState) {
         <button type="button" class="t-btn sq" data-close-plot-modal="1">×</button>
       </div>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-        <span class="sec-sub">强制消耗储物袋原物 1 份（非植物已自动过滤）</span>
+        <span class="sec-sub">强制消耗储物袋原物 1 份（按灵植阶位决定成熟轮数）</span>
         ${
           nextSp
             ? `<button type="button" class="pill-btn" data-upg-plot-sp="${idx}">提纯→${nextSp.name} · ${formatStoneCost(spCost)}</button>`
@@ -221,15 +234,21 @@ export function renderPlotActionModal(ctx, uiState) {
         ${
           plantableItems.length
             ? plantableItems
-                .map(
-                  ([name, obj]) => `<div class="list-row">
+                .map(([name, obj]) => {
+                  const hTier = detectHerbTier(name, obj.描述);
+                  return `<div class="list-row">
+                    ${renderHerbSvg(name, obj.描述, false, 38)}
                     <div class="list-row-main">
-                      <b style="color:var(--text);font-size:12.5px;">${esc(name)}</b> <span style="font-size:11px;color:var(--jade-hi);">×${obj.数量}</span>
-                      <div class="list-row-desc">${esc(obj.描述 || '可种植灵植')}</div>
+                      <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                        <b style="color:var(--text);font-size:12.5px;">${esc(name)}</b>
+                        <span class="hc-tag gold">${formatTierLabel(hTier)}</span>
+                        <span style="font-size:11px;color:var(--jade-hi);">×${obj.数量}</span>
+                      </div>
+                      <div class="list-row-desc">${esc(stripItemTag(obj.描述 || '可种植灵植'))}</div>
                     </div>
                     <button type="button" class="pill-btn gold" data-plant-item="${esc(name)}" data-plant-plot="${idx}">播种</button>
-                  </div>`
-                )
+                  </div>`;
+                })
                 .join('')
             : '<div class="empty-box">储物袋中暂无可种植的灵植、灵果或药材种子。<br/>（灵石、令牌、法宝、矿石与成丹已自动过滤）</div>'
         }
@@ -292,6 +311,10 @@ export function renderAlchemyWorkspace(ctx, uiState) {
         </div>
         <button type="button" class="pill-btn gold" data-start-alchemy="${activeRecipe.id}">✦ 开炉炼丹</button>
       </div>
+      <label style="display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-size:11.5px;color:var(--jade-hi);cursor:pointer;">
+        <input type="checkbox" id="dy-alchemy-auto-deduct" ${uiState.alchemyAutoDeduct ? 'checked' : ''} />
+        <span>开炉同时自动从储物袋扣除主药（及已有辅药）各 1 份</span>
+      </label>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:6px;margin-top:8px;">
         ${equippedList
           .slice(0, 2)
@@ -412,6 +435,50 @@ export function renderPetsWorkspace(ctx) {
     </div>
     <div class="glass-box">
       ${cards.length ? `<div class="entity-grid">${cards.join('')}</div>` : '<div class="empty-box">当前 MVU 灵宠栏暂无契约灵宠。</div>'}
+    </div>
+  `;
+}
+
+/* ==================== 灵宠真投喂弹窗（扣除储物袋灵植/丹药，直接增加灵宠亲密/灵力/修为） ==================== */
+export function renderPetFeedModal(ctx, uiState) {
+  const petName = uiState.feedPetName;
+  if (!petName) return '';
+  const bag = ctx.stat?.主角?.储物袋 || {};
+  const edible = Object.entries(bag).filter(
+    ([k, v]) => Number(v?.数量 || 0) > 0 && (isPlantableItem(k, v) || /(丹|丸|果|肉|乳|露|灵食|兽粮)/.test(k)) && !/灵石|仙石/.test(k)
+  );
+  return `
+    <div class="swap-box">
+      <div class="modal-head">
+        <div>
+          <div class="sec-title">投喂灵宠 · ${esc(petName)}</div>
+          <div class="sec-sub">选择储物袋中的灵植、灵果或丹药（消耗 1 份），直接提升该灵宠的亲密度、灵力与修为。</div>
+        </div>
+        <button type="button" class="t-btn sq" data-close-feed-modal="1">×</button>
+      </div>
+      <div class="swap-list">
+        ${
+          edible.length
+            ? edible
+                .map(([name, obj]) => {
+                  const tier = detectHerbTier(name, obj.描述);
+                  return `<div class="list-row">
+                    ${renderHerbSvg(name, obj.描述, false, 36)}
+                    <div class="list-row-main">
+                      <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                        <b style="color:var(--text);font-size:12.5px;">${esc(name)}</b>
+                        <span class="hc-tag gold">${formatTierLabel(tier)}</span>
+                        <span style="font-size:11px;color:var(--jade-hi);">×${obj.数量}</span>
+                      </div>
+                      <div class="list-row-desc">${esc(stripItemTag(obj.描述 || '灵物'))}</div>
+                    </div>
+                    <button type="button" class="pill-btn gold" data-confirm-feed-pet="${esc(name)}">投喂</button>
+                  </div>`;
+                })
+                .join('')
+            : '<div class="empty-box">储物袋中暂无可投喂的灵植、灵果或丹药。</div>'
+        }
+      </div>
     </div>
   `;
 }

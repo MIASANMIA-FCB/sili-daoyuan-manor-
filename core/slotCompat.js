@@ -5,6 +5,8 @@
  * 令牌、灵石、功法、成丹、兵器防具等明显不属于任何设施的物品一律拒收。
  */
 
+import { parseItemTag } from './itemTagParser.js';
+
 // 全局硬拒：通货、令牌信物、典籍功法、成丹、兵器、防具、储物类
 const GLOBAL_REJECT_RE =
   /(灵石|仙石|仙玉|令牌|令$|腰牌|玉牌|铭牌|号牌|身份牌|玉简|功法|秘籍|心法|残卷|剑诀|储物袋|储物戒|丹$|丸$|散$|帝兵|兵$|(?<!刻)刀$|剑$|枪$|戟$|斧$|弓$|盾$|甲$|袍$|衣$|裙$|靴$|冠$|簪$|戒$|镯$)/;
@@ -103,14 +105,25 @@ export const SLOT_RULES = {
 };
 
 /**
- * 判断某物品是否可装入指定设施槽位（仅看名称与类型字段）
+ * 判断某物品是否可装入指定设施槽位
+ * 双轨判定：
+ * 1. 优先采信正文 AI 打的微标签（【设施:丹炉】等精准匹配槽位，【灵植:...】直接拒收）；
+ * 2. 旧存档无标签物品回退至严格名称与类型规则。
  */
-export function isItemCompatibleWithSlot(hallId, slotId, name, typeText = '') {
+export function isItemCompatibleWithSlot(hallId, slotId, name, typeText = '', desc = '') {
   const n = String(name || '').trim();
   const t = String(typeText || '').trim();
   if (!n) return false;
+
+  const targetKey = `${hallId}:${slotId}`;
+  const tag = parseItemTag(desc);
+  if (tag) {
+    if (tag.kind === 'facility') return tag.slotKey === targetKey;
+    return false; // 标了【灵植:...】的物品绝不进设施槽
+  }
+
   if (GLOBAL_REJECT_RE.test(n)) return false;
-  const rule = SLOT_RULES[`${hallId}:${slotId}`];
+  const rule = SLOT_RULES[targetKey];
   if (!rule) return false;
   if (rule.reject && rule.reject.test(n)) return false;
   if (rule.name.test(n)) return true;

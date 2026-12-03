@@ -12,7 +12,10 @@ import {
   MANOR_RESONANCE,
   PLOT_SPIRIT_LEVELS,
   PLOT_UNLOCK_COSTS,
+  detectHerbTier,
   formatTierLabel,
+  getHerbAccelerateCost,
+  getHerbMaxStage,
 } from '../core/manorData.js';
 import {
   collectSwappableItems,
@@ -38,6 +41,8 @@ import {
   saveLayout,
   showToast,
 } from '../core/stHostAdapter.js';
+import { stripItemTag } from '../core/itemTagParser.js';
+import { getHallImageUrl, getOrbIconUrl } from './assetRegistry.js';
 import { ensureImageLibraryLoaded, resolveUserPortrait, saveCustomPortrait } from './portraitManager.js';
 import { buildShadowStyles } from './themes.js';
 import { esc, renderFacilityConfigTab, renderManorOverviewTab } from './facilityUpgradeView.js';
@@ -46,6 +51,7 @@ import {
   renderFieldWorkspace,
   renderForgeWorkspace,
   renderGiftWorkspace,
+  renderPetFeedModal,
   renderPetsWorkspace,
   renderPlotActionModal,
 } from './hallWorkspaces.js';
@@ -81,6 +87,9 @@ export class ManorHudController {
       giftDraftText: '',
       giftDraftDirty: false,
       swapContext: null, // { hallId, slotId }
+      alchemyAutoDeduct: false,
+      feedPetName: '',
+      lightbox: null, // { hallId, lv }
     };
   }
 
@@ -101,7 +110,7 @@ export class ManorHudController {
     const wrap = doc.createElement('div');
     wrap.innerHTML = `
       <div class="launcher-orb" id="dy-orb" title="打开玄天仙庄">
-        <span class="launcher-seal">庄</span>
+        <span class="launcher-seal"><img src="${getOrbIconUrl()}" alt="庄" /></span>
         <span>玄天仙庄</span>
         <span class="launcher-badge" id="dy-orb-badge">0</span>
       </div>
@@ -123,6 +132,8 @@ export class ManorHudController {
           <div class="l2-overlay" id="dy-l2"></div>
           <div class="swap-modal" id="dy-plot-modal"></div>
           <div class="swap-modal" id="dy-swap-modal"></div>
+          <div class="swap-modal" id="dy-pet-feed-modal"></div>
+          <div class="swap-modal" id="dy-lightbox-modal"></div>
         </div>
         <div class="resize-handle" id="dy-resizer"></div>
       </div>
@@ -331,6 +342,8 @@ export class ManorHudController {
     this.renderLevel2(ctx);
     this.renderPlotModal(ctx);
     this.renderSwapModal(ctx);
+    this.renderPetFeedModalView(ctx);
+    this.renderLightboxModal();
   }
 
   renderPlotModal(ctx) {
@@ -338,6 +351,36 @@ export class ManorHudController {
     const html = renderPlotActionModal(ctx, this.uiState);
     modal.classList.toggle('is-open', Boolean(html));
     modal.innerHTML = html;
+  }
+
+  renderPetFeedModalView(ctx) {
+    const modal = this.shadow.getElementById('dy-pet-feed-modal');
+    const html = renderPetFeedModal(ctx, this.uiState);
+    modal.classList.toggle('is-open', Boolean(html));
+    modal.innerHTML = html;
+  }
+
+  renderLightboxModal() {
+    const modal = this.shadow.getElementById('dy-lightbox-modal');
+    const lb = this.uiState.lightbox;
+    modal.classList.toggle('is-open', Boolean(lb));
+    if (!lb) {
+      modal.innerHTML = '';
+      return;
+    }
+    const nameMap = { field: '灵药园', alchemy: '炼丹房', forge: '炼器房', pets: '灵宠房', gift: '迎客亭' };
+    const tName = lb.hallId === 'gift' ? '临水迎客水榭' : `Lv.${lb.lv} ${BUILDING_TIERS[(lb.lv || 1) - 1]?.name || '茅庐'}`;
+    modal.innerHTML = `
+      <div class="lightbox-box">
+        <img class="lightbox-img" src="${getHallImageUrl(lb.hallId, lb.lv)}" alt="${esc(nameMap[lb.hallId] || '殿宇')}" />
+        <div class="lightbox-bar">
+          <div>
+            <b style="color:var(--gold-hi);font-size:15px;">${esc(nameMap[lb.hallId] || '殿宇')} · ${esc(tName)}</b>
+          </div>
+          <button type="button" class="pill-btn gold" data-close-lightbox="1">关闭赏图</button>
+        </div>
+      </div>
+    `;
   }
 
   renderTopBar(ctx) {
@@ -364,6 +407,7 @@ export class ManorHudController {
     const halls = [
       {
         id: 'field',
+        lv: state.buildings.field,
         seal: '田',
         name: '灵药园',
         tier: `Lv.${state.buildings.field} ${BUILDING_TIERS[state.buildings.field - 1]?.name || '茅庐'}`,
@@ -375,6 +419,7 @@ export class ManorHudController {
       },
       {
         id: 'alchemy',
+        lv: state.buildings.alchemy,
         seal: '丹',
         name: '炼丹房',
         tier: `Lv.${state.buildings.alchemy} ${BUILDING_TIERS[state.buildings.alchemy - 1]?.name || '茅庐'}`,
@@ -386,6 +431,7 @@ export class ManorHudController {
       },
       {
         id: 'forge',
+        lv: state.buildings.forge,
         seal: '器',
         name: '炼器房',
         tier: `Lv.${state.buildings.forge} ${BUILDING_TIERS[state.buildings.forge - 1]?.name || '茅庐'}`,
@@ -397,6 +443,7 @@ export class ManorHudController {
       },
       {
         id: 'pets',
+        lv: state.buildings.pets,
         seal: '宠',
         name: '灵宠房',
         tier: `Lv.${state.buildings.pets} ${BUILDING_TIERS[state.buildings.pets - 1]?.name || '茅庐'}`,
@@ -408,6 +455,7 @@ export class ManorHudController {
       },
       {
         id: 'gift',
+        lv: 1,
         seal: '礼',
         name: '迎客亭',
         tier: '赠礼结缘 · 总览',
@@ -434,6 +482,7 @@ export class ManorHudController {
           ${halls
             .map(
               h => `<div class="hall-card ${this.uiState.selectedCard === h.id ? 'selected' : ''}" data-open-hall="${h.id}">
+                <img class="hall-card-bg" src="${getHallImageUrl(h.id, h.lv)}" alt="${h.name}" loading="lazy" />
                 <div class="hc-top">
                   <div class="hc-seal">${h.seal}</div>
                   <div class="hc-head">
@@ -691,6 +740,8 @@ export class ManorHudController {
         this.uiState.giftQty = 1;
         this.uiState.giftDraftDirty = false;
         this.renderLevel2(this.getRenderContext());
+      } else if (e.target.id === 'dy-alchemy-auto-deduct') {
+        this.uiState.alchemyAutoDeduct = Boolean(e.target.checked);
       }
     });
 
@@ -705,8 +756,18 @@ export class ManorHudController {
         this.renderSwapModal(this.getRenderContext());
         return;
       }
+      if (e.target.id === 'dy-pet-feed-modal') {
+        this.uiState.feedPetName = '';
+        this.renderPetFeedModalView(this.getRenderContext());
+        return;
+      }
+      if (e.target.id === 'dy-lightbox-modal') {
+        this.uiState.lightbox = null;
+        this.renderLightboxModal();
+        return;
+      }
 
-      const el = e.target.closest('[data-open-hall],[data-close-l2],[data-switch-hall],[data-switch-subtab],[data-jump-hall],[data-open-plot-modal],[data-close-plot-modal],[data-unlock-plot],[data-upg-plot-sp],[data-plant-item],[data-harvest-plot],[data-uproot-plot],[data-upg-building],[data-upg-fac],[data-unequip-fac],[data-swap-fac],[data-close-swap],[data-equip-swap-idx],[data-select-recipe],[data-start-alchemy],[data-start-custom-alchemy],[data-start-forge],[data-temper-artifact],[data-toggle-pet],[data-feed-pet],[data-edit-portrait],[data-pick-rec],[data-gift-mood],[data-gift-next-phrase],[data-confirm-gift]');
+      const el = e.target.closest('[data-open-hall],[data-close-l2],[data-switch-hall],[data-switch-subtab],[data-jump-hall],[data-open-plot-modal],[data-close-plot-modal],[data-unlock-plot],[data-upg-plot-sp],[data-plant-item],[data-harvest-plot],[data-harvest-all],[data-accel-plot],[data-uproot-plot],[data-upg-building],[data-upg-fac],[data-unequip-fac],[data-swap-fac],[data-close-swap],[data-equip-swap-idx],[data-select-recipe],[data-start-alchemy],[data-start-custom-alchemy],[data-start-forge],[data-temper-artifact],[data-toggle-pet],[data-feed-pet],[data-close-feed-modal],[data-confirm-feed-pet],[data-open-lightbox],[data-close-lightbox],[data-edit-portrait],[data-pick-rec],[data-gift-mood],[data-gift-next-phrase],[data-confirm-gift]');
       if (!el) return;
 
       const settings = loadSettings();
@@ -799,10 +860,79 @@ export class ManorHudController {
           return true;
         });
         if (!res.ok) { showToast('储物袋原物不足，无法播种', 'warning'); return; }
-        st.plots[plotIdx].herb = { name: itemName, desc: itemDesc, stage: 0, maxStage: 5, mutated: false };
+        const hTier = detectHerbTier(itemName, itemDesc);
+        st.plots[plotIdx].herb = {
+          name: itemName,
+          desc: itemDesc,
+          tier: hTier,
+          stage: 0,
+          maxStage: getHerbMaxStage(hTier),
+          mutated: false,
+        };
         saveManorState(st);
         this.uiState.plotModalId = null;
-        showToast(`已消耗「${itemName}」×1 播入${st.plots[plotIdx].name}灵田`, 'success');
+        showToast(`已消耗「${itemName}」×1 播入${st.plots[plotIdx].name}灵田（${formatTierLabel(hTier)}，${getHerbMaxStage(hTier)}轮成熟）`, 'success');
+        this.render();
+        return;
+      }
+      if (el.dataset.accelPlot !== undefined) {
+        const idx = Number(el.dataset.accelPlot);
+        const st = loadManorState();
+        const plot = st.plots[idx];
+        const herb = plot?.herb;
+        if (!herb || herb.stage >= herb.maxStage) return;
+        const hTier = herb.tier || detectHerbTier(herb.name, herb.desc);
+        const cost = getHerbAccelerateCost(hTier);
+        const paid = await spendSpiritStones(cost);
+        if (!paid.ok) { showToast(paid.reason, 'warning'); return; }
+        const sp = PLOT_SPIRIT_LEVELS[(plot.spiritLv || 1) - 1] || PLOT_SPIRIT_LEVELS[0];
+        herb.stage = Math.min(herb.maxStage, Number((herb.stage + 1).toFixed(2)));
+        if (herb.stage >= herb.maxStage && !herb.mutated && Math.random() * 100 < sp.mutateBonus + ctx.bonuses.fieldMutatePct) {
+          herb.mutated = true;
+        }
+        saveManorState(st);
+        showToast(
+          herb.stage >= herb.maxStage
+            ? `催熟成功！「${herb.name}」已成熟可采收！`
+            : `已耗 ${formatStoneCost(cost)} 催熟「${herb.name}」1 轮（${herb.stage}/${herb.maxStage}）`,
+          'success'
+        );
+        this.render();
+        return;
+      }
+      if (el.dataset.harvestAll) {
+        const st = loadManorState();
+        const readyPlots = st.plots.filter((p, i) => i < st.unlockedCount && p.herb && p.herb.stage >= p.herb.maxStage);
+        if (!readyPlots.length) return;
+        const gains = [];
+        const res = await mutateMvuData(sd => {
+          if (!sd.主角) sd.主角 = {};
+          if (!sd.主角.储物袋) sd.主角.储物袋 = {};
+          for (const p of readyPlots) {
+            const herb = p.herb;
+            const extraYield = Math.random() * 100 < ctx.bonuses.fieldYieldBonusPct ? 1 : 0;
+            const yieldQty = 2 + extraYield;
+            const outName = herb.mutated ? `极品·${herb.name}` : herb.name;
+            const cleanDesc = stripItemTag(herb.desc || '');
+            const outDesc = herb.mutated
+              ? `${cleanDesc || herb.name}（玄天仙庄灵田变异极品，药力远胜寻常）`
+              : herb.desc || '玄天仙庄灵田悉心培育而成的成熟灵植';
+            const prev = sd.主角.储物袋[outName];
+            sd.主角.储物袋[outName] = { 描述: prev?.描述 || outDesc, 数量: Number(prev?.数量 || 0) + yieldQty };
+            gains.push(`${outName}×${yieldQty}`);
+          }
+          return true;
+        });
+        if (!res.ok) { showToast(res.reason || '一键采收写入储物袋失败', 'warning'); return; }
+        let total = 0;
+        for (const p of readyPlots) {
+          st.plots[p.id].herb = null;
+          total += 2;
+        }
+        st.totalHarvested = (st.totalHarvested || 0) + total;
+        saveManorState(st);
+        this.uiState.plotModalId = null;
+        showToast(`一键采收成功！共入袋：${gains.join('、')}`, 'success');
         this.render();
         return;
       }
@@ -918,6 +1048,19 @@ export class ManorHudController {
         return;
       }
 
+      // 殿宇大图灯箱
+      if (el.dataset.openLightbox) {
+        const [hallId, lvStr] = el.dataset.openLightbox.split(':');
+        this.uiState.lightbox = { hallId, lv: Number(lvStr) || 1 };
+        this.renderLightboxModal();
+        return;
+      }
+      if (el.dataset.closeLightbox) {
+        this.uiState.lightbox = null;
+        this.renderLightboxModal();
+        return;
+      }
+
       // 炼丹房工作区
       if (el.dataset.selectRecipe) {
         this.uiState.selectedRecipeId = el.dataset.selectRecipe;
@@ -928,15 +1071,58 @@ export class ManorHudController {
         const recipe = el.dataset.startAlchemy
           ? BREAKTHROUGH_RECIPES.find(r => r.id === el.dataset.startAlchemy)
           : null;
+        let deductedNote = '';
+        if (recipe && this.uiState.alchemyAutoDeduct) {
+          const deductedNames = [];
+          let missingMain = '';
+          const deductRes = await mutateMvuData(sd => {
+            const bag = sd.主角?.储物袋 || {};
+            const findKey = mName => {
+              if (bag[mName]?.数量 > 0) return mName;
+              for (const [k, v] of Object.entries(bag)) {
+                if (Number(v?.数量 || 0) > 0 && (k.includes(mName) || mName.includes(k))) return k;
+              }
+              return '';
+            };
+            const mainKeys = [];
+            for (const m of recipe.mainMats) {
+              const k = findKey(m);
+              if (!k) { missingMain = m; return false; }
+              mainKeys.push(k);
+            }
+            const auxKeys = [];
+            for (const a of recipe.auxMats) {
+              const k = findKey(a);
+              if (k) auxKeys.push(k);
+            }
+            for (const k of [...mainKeys, ...auxKeys]) {
+              if (bag[k]?.数量 > 0) {
+                bag[k].数量 = Number(bag[k].数量) - 1;
+                if (bag[k].数量 <= 0) delete bag[k];
+                deductedNames.push(k);
+              }
+            }
+            return true;
+          });
+          if (!deductRes.ok) {
+            showToast(missingMain ? `储物袋缺少核心主药「${missingMain}」，未能扣除开炉` : '扣除药材失败', 'warning');
+            return;
+          }
+          deductedNote = `（已从储物袋扣除：${deductedNames.join('、')}各1份）`;
+        }
         const fac = ctx.state.facilities.alchemy;
-        const cauldron = fac.cauldron.equipped ? `${fac.cauldron.equipped.name}（${fac.cauldron.equipped.desc}）` : `${formatTierLabel(fac.cauldron.tier)}青铜丹炉`;
-        const fire = fac.fire.equipped ? `${fac.fire.equipped.name}（${fac.fire.equipped.desc}）` : `${formatTierLabel(fac.fire.tier)}丹火`;
+        const cauldron = fac.cauldron.equipped ? `${fac.cauldron.equipped.name}（${stripItemTag(fac.cauldron.equipped.desc)}）` : `${formatTierLabel(fac.cauldron.tier)}青铜丹炉`;
+        const fire = fac.fire.equipped ? `${fac.fire.equipped.name}（${stripItemTag(fac.fire.equipped.desc)}）` : `${formatTierLabel(fac.fire.tier)}丹火`;
         const totalRate = Math.min(99, Number(ctx.hero.炼丹?.成功率 || 0) + ctx.bonuses.alchemySuccessBonus);
         const prompt = recipe
-          ? `我在玄天仙庄炼丹房静心凝神，催动【${cauldron}】与【${fire}】，结合自身「${ctx.bonuses.root.rawText}」亲和与仙庄丹房阵法（综合炼丹成功率约 ${totalRate}%），按《道渊》丹方依次投入核心主药【${recipe.mainMats.join('、')}】及辅药【${recipe.auxMats.join('、')}】，正式开炉炼制${formatTierLabel(recipe.tier)}突破丹药「${recipe.name}」（用于${recipe.realm}）。`
+          ? `我在玄天仙庄炼丹房静心凝神，催动【${cauldron}】与【${fire}】，结合自身「${ctx.bonuses.root.rawText}」亲和与仙庄丹房阵法（综合炼丹成功率约 ${totalRate}%），按《道渊》丹方依次投入核心主药【${recipe.mainMats.join('、')}】及辅药【${recipe.auxMats.join('、')}】${deductedNote}，正式开炉炼制${formatTierLabel(recipe.tier)}突破丹药「${recipe.name}」（用于${recipe.realm}）。`
           : `我在玄天仙庄炼丹房催动【${cauldron}】与【${fire}】（综合成功率约 ${totalRate}%），开始炼制「${this.uiState.customPillName || '灵丹'}」。`;
         fillOrSendTavernPrompt(prompt, settings.autoSend);
-        showToast(settings.autoSend ? '已发送开炉炼丹指令！' : '开炉炼丹指令已填入酒馆输入框！', 'success');
+        showToast(
+          (deductedNote ? '已扣除药材，' : '') + (settings.autoSend ? '开炉炼丹指令已发送！' : '开炉炼丹指令已填入酒馆输入框！'),
+          'success'
+        );
+        if (deductedNote) this.render();
         return;
       }
 
@@ -982,10 +1168,42 @@ export class ManorHudController {
         return;
       }
       if (el.dataset.feedPet) {
-        const petName = el.dataset.feedPet;
-        const prompt = `我在玄天仙庄灵宠房中取出灵药灵果，温柔地投喂给灵宠「${petName}」，并轻抚其头顶助其炼化灵力。`;
+        this.uiState.feedPetName = el.dataset.feedPet;
+        this.renderPetFeedModalView(ctx);
+        return;
+      }
+      if (el.dataset.closeFeedModal) {
+        this.uiState.feedPetName = '';
+        this.renderPetFeedModalView(ctx);
+        return;
+      }
+      if (el.dataset.confirmFeedPet) {
+        const itemName = el.dataset.confirmFeedPet;
+        const petName = this.uiState.feedPetName;
+        if (!itemName || !petName) return;
+        let gainedText = '';
+        const res = await mutateMvuData(sd => {
+          const bag = sd.主角?.储物袋;
+          const pet = sd.灵宠?.[petName];
+          if (!bag?.[itemName] || Number(bag[itemName].数量 || 0) < 1 || !pet) return false;
+          const tier = detectHerbTier(itemName, bag[itemName].描述);
+          bag[itemName].数量 = Number(bag[itemName].数量) - 1;
+          if (bag[itemName].数量 <= 0) delete bag[itemName];
+          const addFavor = Math.min(12, 3 + tier);
+          const addMp = Math.min(40, 12 + tier * 3);
+          const addExp = Math.min(25, 4 + tier * 2);
+          pet.亲密度 = Math.min(100, (Number(pet.亲密度 || 0) || 0) + addFavor);
+          pet.灵力 = Math.min(100, (Number(pet.灵力 || 0) || 0) + addMp);
+          pet.修为 = Math.min(100, (Number(pet.修为 || 0) || 0) + addExp);
+          gainedText = `亲密+${addFavor}、灵力+${addMp}、修为+${addExp}`;
+          return true;
+        });
+        if (!res.ok) { showToast('投喂失败：储物袋物品不足或未找到该灵宠', 'warning'); return; }
+        this.uiState.feedPetName = '';
+        const prompt = `我在玄天仙庄灵宠房取出「${itemName}」×1 喂给「${petName}」，它欢欣吞服炼化，气息愈发灵动（${gainedText}）。`;
         fillOrSendTavernPrompt(prompt, settings.autoSend);
-        showToast('灵宠喂养互动指令已填入输入框！', 'success');
+        showToast(`投喂「${petName}」成功！${gainedText}`, 'success');
+        this.render();
         return;
       }
 

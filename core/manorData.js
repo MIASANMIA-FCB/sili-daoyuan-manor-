@@ -10,22 +10,25 @@ export const TIER_LABELS = ['', '一阶', '二阶', '三阶', '四阶', '五阶'
 export const PLOT_NAMES = ['甲号', '乙号', '丙号', '丁号', '戊号', '己号', '庚号', '辛号', '壬号'];
 
 // 灵石统一折算为「中品灵石」单位（1 上品 = 100 中品，1 极品 = 10000 中品）
-export const PLOT_UNLOCK_COSTS = [0, 0, 20, 60, 150, 400, 1000, 2500, 10000];
+// 开垦灵田（在原基础上 ×10，更具修仙养成挑战感）
+export const PLOT_UNLOCK_COSTS = [0, 0, 200, 600, 1500, 4000, 10000, 25000, 100000];
 
+// 单块灵田灵力/肥力提纯（原基础上 ×10）
 export const PLOT_SPIRIT_LEVELS = [
   { lv: 1, name: '低', color: '#9ab0ad', growth: 1, mutateBonus: 0, cost: 0 },
-  { lv: 2, name: '中', color: '#7de0ce', growth: 1.25, mutateBonus: 5, cost: 25 },
-  { lv: 3, name: '高', color: '#8ac6f8', growth: 1.6, mutateBonus: 12, cost: 120 },
-  { lv: 4, name: '极', color: '#f3d284', growth: 2.0, mutateBonus: 22, cost: 600 },
-  { lv: 5, name: '仙', color: '#e8a8ff', growth: 2.6, mutateBonus: 35, cost: 3000 },
+  { lv: 2, name: '中', color: '#7de0ce', growth: 1.25, mutateBonus: 5, cost: 250 },
+  { lv: 3, name: '高', color: '#8ac6f8', growth: 1.6, mutateBonus: 12, cost: 1200 },
+  { lv: 4, name: '极', color: '#f3d284', growth: 2.0, mutateBonus: 22, cost: 6000 },
+  { lv: 5, name: '仙', color: '#e8a8ff', growth: 2.6, mutateBonus: 35, cost: 30000 },
 ];
 
+// 四大整体建筑升阶（原基础上 ×10，且四阶与五阶再次翻倍！）
 export const BUILDING_TIERS = [
   { lv: 1, name: '茅庐', cost: 0, bonusText: '初辟简室，承载基础灵气运转' },
-  { lv: 2, name: '雅筑', cost: 80, bonusText: '青瓦飞檐，本殿收益 +15%，设施承载更稳' },
-  { lv: 3, name: '灵阁', cost: 400, bonusText: '重檐聚灵，本殿收益 +35%，灵脉共鸣加深' },
-  { lv: 4, name: '玄殿', cost: 2000, bonusText: '琼楼玉宇，本殿收益 +65%，引动周天元气' },
-  { lv: 5, name: '太初仙宫', cost: 10000, bonusText: '九霄仙阙，本殿收益 +110%，臻至玄天极境' },
+  { lv: 2, name: '雅筑', cost: 800, bonusText: '青瓦飞檐，本殿收益 +15%，设施承载更稳' },
+  { lv: 3, name: '灵阁', cost: 4000, bonusText: '重檐聚灵，本殿收益 +35%，灵脉共鸣加深' },
+  { lv: 4, name: '玄殿', cost: 40000, bonusText: '琼楼玉宇，本殿收益 +65%，引动周天元气' },
+  { lv: 5, name: '太初仙宫', cost: 200000, bonusText: '九霄仙阙，本殿收益 +110%，臻至玄天极境' },
 ];
 
 export const MANOR_RESONANCE = [
@@ -36,8 +39,46 @@ export const MANOR_RESONANCE = [
   { lv: 5, title: '五阶 · 太初道域', desc: '四区齐达 Lv.5：全庄园收益 +110%，灵植变异率与高阶成丹率大幅跃升' },
 ];
 
-// 预置设施从一阶升至九阶的灵石消耗（单位：中品灵石）
-export const FACILITY_TIER_COSTS = [0, 0, 15, 45, 120, 320, 800, 2000, 5000, 12000];
+// 预置小设施从一阶升至九阶的灵石消耗（原基础上 ×10，单位：中品灵石）
+export const FACILITY_TIER_COSTS = [0, 0, 150, 450, 1200, 3200, 8000, 20000, 50000, 120000];
+
+// 按草药 1~9 阶区分：灵石催熟 1 轮消耗（单位：中品灵石）与成熟所需总轮数
+export const HERB_ACCELERATE_COSTS = [0, 30, 80, 200, 600, 1800, 5000, 15000, 40000, 100000];
+export const HERB_MAX_STAGES = [0, 3, 4, 5, 6, 7, 8, 9, 10, 12];
+
+export function detectHerbTier(name, desc = '') {
+  const n = String(name || '');
+  const d = String(desc || '');
+  const text = `${n} ${d}`;
+  // 1. 优先识别显式阶位（九阶→一阶）
+  const cnMap = { '九阶': 9, '八阶': 8, '七阶': 7, '六阶': 6, '五阶': 5, '四阶': 4, '三阶': 3, '二阶': 2, '一阶': 1 };
+  for (const [k, v] of Object.entries(cnMap)) {
+    if (text.includes(k)) return v;
+  }
+  const numM = text.match(/([1-9])\s*阶/);
+  if (numM) return Number(numM[1]);
+  // 2. 精准匹配《道渊》官方突破丹药主/辅药阶位
+  if (/云界灵芝|赤阳仙茸|玄冰玉莲|界心莲|混沌道果|超脱不死花|仙药/.test(n)) return 9;
+  if (/朱雀果|仙界遗种/.test(n)) return 8;
+  if (/九转还魂草|血玉参|珑心兰|朱月莲|龙血提/.test(n)) return 7;
+  if (/三元归一果/.test(n)) return 6;
+  if (/九天雷击木/.test(n)) return 5;
+  if (/虚空花|悟道茶|龙血藤|彼岸花/.test(n)) return 4;
+  if (/九曲灵参|造化青莲|七彩月兰|养魂木/.test(n)) return 3;
+  if (/天青花|千年紫丹参|血精草|千年/.test(text)) return 2;
+  if (/万年|十万年/.test(text)) return 6;
+  return 1;
+}
+
+export function getHerbAccelerateCost(tier) {
+  const t = Math.max(1, Math.min(9, Math.round(Number(tier) || 1)));
+  return HERB_ACCELERATE_COSTS[t] || 30;
+}
+
+export function getHerbMaxStage(tier) {
+  const t = Math.max(1, Math.min(9, Math.round(Number(tier) || 1)));
+  return HERB_MAX_STAGES[t] || 5;
+}
 
 // 四大殿宇各自 5 个可替换设施/器物槽位（预置普通一阶设施，玩家可逐阶升至九阶，也可随时替换为游戏内获得的真实器物）
 export const HALL_FACILITY_SLOTS = {
