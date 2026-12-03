@@ -20,6 +20,7 @@ import {
   writeJson,
 } from './stHostAdapter.js';
 import { analyzeSpiritRoot } from './spiritRootEngine.js';
+import { isItemCompatibleWithSlot } from './slotCompat.js';
 
 function createDefaultFacilities() {
   const res = {};
@@ -78,9 +79,12 @@ export function normalizeState(raw) {
       for (const s of slots) {
         const saved = raw.facilities?.[hallId]?.[s.id];
         if (saved && typeof saved === 'object') {
+          // 已装备的器物若不适配该槽位（旧版本误装的令牌等），自动卸下
+          const eq = saved.equipped && saved.equipped.name ? saved.equipped : null;
+          const eqOk = eq && isItemCompatibleWithSlot(hallId, s.id, eq.name, eq.typeText);
           st.facilities[hallId][s.id] = {
             tier: Math.max(1, Math.min(9, Number(saved.tier) || 1)),
-            equipped: saved.equipped && saved.equipped.name ? saved.equipped : null,
+            equipped: eqOk ? eq : null,
           };
         }
       }
@@ -269,50 +273,42 @@ export function computeManorBonuses(state, statData) {
 /**
  * 收集玩家 MVU `主角.器物` 与 `主角.储物袋` 中可装入某殿堂设施槽位的器物/物品
  */
-export function collectSwappableItems(statData, hallId, slotDef, showAll = false) {
+export function collectSwappableItems(statData, hallId, slotDef) {
   const results = [];
   const artifacts = statData?.主角?.器物 || {};
   const bag = statData?.主角?.储物袋 || {};
-  const re = slotDef?.matchRe || /.*/;
+  const slotId = slotDef?.id;
 
   for (const [name, obj] of Object.entries(artifacts)) {
     if (!obj || typeof obj !== 'object') continue;
-    const text = `${name} ${obj.类型 || ''} ${obj.等级 || ''} ${obj.描述 || ''}`;
-    const matched = re.test(text);
-    if (showAll || matched) {
-      results.push({
-        name,
-        source: 'artifact',
-        sourceLabel: '器物栏',
-        matched,
-        tier: detectItemTier(name, obj),
-        levelText: String(obj.等级 || ''),
-        typeText: String(obj.类型 || ''),
-        desc: String(obj.描述 || '暂无描述'),
-      });
-    }
+    const typeText = String(obj.类型 || '');
+    if (!isItemCompatibleWithSlot(hallId, slotId, name, typeText)) continue;
+    results.push({
+      name,
+      source: 'artifact',
+      sourceLabel: '器物栏',
+      tier: detectItemTier(name, obj),
+      levelText: String(obj.等级 || ''),
+      typeText,
+      desc: String(obj.描述 || '暂无描述'),
+    });
   }
 
   for (const [name, obj] of Object.entries(bag)) {
     if (!obj || typeof obj !== 'object' || Number(obj.数量 || 0) <= 0) continue;
-    if (/灵石|仙石/.test(name)) continue;
-    const text = `${name} ${obj.描述 || ''}`;
-    const matched = re.test(text);
-    if (showAll || matched) {
-      results.push({
-        name,
-        source: 'bag',
-        sourceLabel: `储物袋×${obj.数量}`,
-        matched,
-        tier: detectItemTier(name, obj),
-        levelText: '',
-        typeText: '储物袋灵物',
-        desc: String(obj.描述 || '暂无描述'),
-      });
-    }
+    if (!isItemCompatibleWithSlot(hallId, slotId, name, '')) continue;
+    results.push({
+      name,
+      source: 'bag',
+      sourceLabel: `储物袋×${obj.数量}`,
+      tier: detectItemTier(name, obj),
+      levelText: '',
+      typeText: '',
+      desc: String(obj.描述 || '暂无描述'),
+    });
   }
 
-  results.sort((a, b) => (b.matched ? 1 : 0) - (a.matched ? 1 : 0) || b.tier - a.tier);
+  results.sort((a, b) => b.tier - a.tier);
   return results;
 }
 

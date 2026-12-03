@@ -69,7 +69,7 @@ export const THEMES = {
 
 export function buildShadowStyles(themeKey = 'pine-gold') {
   const t = THEMES[themeKey] || THEMES['pine-gold'];
-  return `
+  const css = `
 :host {
   all: initial;
   font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "Microsoft YaHei", serif;
@@ -117,6 +117,7 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
 
 /* 主悬浮窗容器（打开时置顶，不被其他悬浮球遮挡） */
 .panel-window {
+  container-type: inline-size; container-name: panel;
   position: fixed; z-index: 2147483645;
   display: none; flex-direction: column; overflow: hidden;
   border-radius: 16px;
@@ -560,6 +561,65 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
   box-shadow: 0 20px 56px rgba(0,0,0,0.75);
   display: flex; flex-direction: column; gap: 10px;
 }
+.modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: nowrap; }
+.modal-head > :first-child { flex: 1; min-width: 0; }
+.modal-head .t-btn { flex-shrink: 0; }
+.swap-list {
+  display: flex; flex-direction: column; gap: 8px; max-height: 360px;
+  overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y;
+}
+
+/* ===== 宽屏桌面适配：窗口宽度 ≥ 900px 时放大排版、双栏更舒展 ===== */
+@container panel (min-width: 900px) {
+  .topbar { padding: 9px 22px; min-height: 52px; }
+  .brand-title { font-size: 19px; }
+  .l1-dual { grid-template-columns: 44% 56%; }
+  .l1-left { padding: 16px 16px 24px 22px; gap: 12px; }
+  .filter-pill { padding: 4px 12px; font-size: 12px; }
+  .hall-list { gap: 12px; }
+  .hall-card { padding: 14px 16px; gap: 9px; border-radius: 14px; }
+  .hc-seal { width: 40px; height: 40px; font-size: 18px; }
+  .hc-name { font-size: 18px; }
+  .hc-tier { font-size: 12px; }
+  .hc-desc { font-size: 12.5px; }
+  .hc-foot { font-size: 12px; }
+  .hc-tag { font-size: 11.5px; padding: 2px 9px; }
+  .hero-top-badge { top: 16px; right: 18px; font-size: 12px; padding: 4px 13px; }
+  .hero-vertical-name { top: 62px; right: 26px; font-size: 30px; letter-spacing: 6px; }
+  .hero-card { margin: 20px; padding: 16px 20px; max-height: 54%; gap: 10px; }
+  .hero-name { font-size: 21px; }
+  .hero-realm { font-size: 12.5px; }
+  .root-banner { font-size: 12.5px; padding: 8px 12px; }
+  .hero-stats { font-size: 12.5px; gap: 7px 12px; }
+  .hero-note { font-size: 11.5px; }
+
+  .l2-header { padding: 10px 28px; }
+  .l2-subtabs { padding: 10px 28px 4px 28px; }
+  .nav-pill { font-size: 13px; padding: 6px 16px; }
+  .subtab-btn { font-size: 12.5px; padding: 6px 16px; }
+  .l2-body { padding: 16px 28px 30px 28px; gap: 14px; }
+  .sec-title { font-size: 16.5px; }
+  .sec-sub { font-size: 12.5px; }
+  .compact-strip { font-size: 12.5px; padding: 10px 16px; }
+  .glass-box { padding: 16px 18px; }
+  .plots-grid { gap: 12px; max-width: 780px; margin: 0 auto; }
+  .plot-tile { min-height: 140px; padding-top: 28px; }
+  .plot-name { font-size: 13.5px; }
+  .slot-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 12px; }
+  .recipe-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 11px; }
+  .entity-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 12px; }
+  .swap-box { max-width: 560px; padding: 18px 20px; }
+  .swap-list { max-height: 420px; }
+}
+
+@container panel (min-width: 1280px) {
+  .brand-title { font-size: 21px; }
+  .hc-name { font-size: 19px; }
+  .hero-card { max-height: 50%; }
+  .plots-grid { max-width: 880px; }
+  .plot-tile { min-height: 156px; }
+  .l2-body { padding-left: 40px; padding-right: 40px; }
+}
 
 /* ===== 窄屏/手机竖屏精细适配：保持左右双栏分屏，精简字号与间距，确保两边都能顺滑上下滑动 ===== */
 @media (max-width: 680px) {
@@ -611,4 +671,15 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
   .slot-grid, .recipe-grid, .entity-grid { grid-template-columns: minmax(0, 1fr); }
 }
 `;
+  return mirrorNarrowToContainer(css);
+}
+
+/**
+ * 窄屏规则同时对“浏览器视口”与“悬浮窗容器宽度”生效：
+ * 手机竖屏走 @media；桌面端把悬浮窗拖窄时走 @container panel，排版与手机一致。
+ */
+function mirrorNarrowToContainer(css) {
+  const m = css.match(/@media \(max-width: 680px\) \{([\s\S]*)\n\}\s*$/);
+  if (!m) return css;
+  return css + '\n@container panel (max-width: 680px) {' + m[1] + '\n}\n';
 }

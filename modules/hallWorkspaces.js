@@ -133,7 +133,7 @@ export function renderPlotActionModal(ctx, uiState) {
     const cost = Math.max(1, Math.round(rawCost * (1 - (bonuses.root.bonuses.unlockDiscountPct || 0) / 100)));
     return `
       <div class="swap-box">
-        <div class="slot-head">
+        <div class="modal-head">
           <span class="sec-title">${plot.name}灵田 · 荒壤未垦</span>
           <button type="button" class="t-btn sq" data-close-plot-modal="1">×</button>
         </div>
@@ -160,7 +160,7 @@ export function renderPlotActionModal(ctx, uiState) {
     const pct = Math.min(100, Math.round((plot.herb.stage / plot.herb.maxStage) * 100));
     return `
       <div class="swap-box">
-        <div class="slot-head">
+        <div class="modal-head">
           <span class="sec-title">${plot.name}灵田 · ${esc(plot.herb.name)}</span>
           <button type="button" class="t-btn sq" data-close-plot-modal="1">×</button>
         </div>
@@ -201,7 +201,7 @@ export function renderPlotActionModal(ctx, uiState) {
 
   return `
     <div class="swap-box">
-      <div class="slot-head">
+      <div class="modal-head">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span class="sec-title">${plot.name}灵田 · 选择灵植播种</span>
           <span class="slot-tier" style="color:${sp.color};border-color:${sp.color};">灵力·${sp.name} (×${sp.growth})</span>

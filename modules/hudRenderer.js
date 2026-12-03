@@ -80,7 +80,7 @@ export class ManorHudController {
       giftVariantIdx: 0,
       giftDraftText: '',
       giftDraftDirty: false,
-      swapContext: null, // { hallId, slotId, showAll }
+      swapContext: null, // { hallId, slotId }
     };
   }
 
@@ -168,8 +168,12 @@ export class ManorHudController {
     const isMobile = vp.width <= 680;
     const mysticExists = hasMysticEyeInstalled();
 
-    const defaultW = isMobile ? Math.max(320, vp.width - 12) : Math.min(1040, Math.round(vp.width * 0.86));
-    const defaultH = isMobile ? Math.max(420, Math.round(vp.height * 0.88)) : Math.min(680, Math.round(vp.height * 0.84));
+    const defaultW = isMobile
+      ? Math.max(320, vp.width - 12)
+      : Math.min(vp.width - 24, Math.max(860, Math.min(1320, Math.round(vp.width * 0.74))));
+    const defaultH = isMobile
+      ? Math.max(420, Math.round(vp.height * 0.88))
+      : Math.min(vp.height - 24, Math.max(560, Math.min(880, Math.round(vp.height * 0.82))));
     const defaultLeft = Math.max(6, Math.round((vp.width - defaultW) / 2));
     const defaultTop = Math.max(8, Math.round((vp.height - defaultH) / 2));
 
@@ -608,28 +612,25 @@ export class ManorHudController {
       return;
     }
     const slotDef = (HALL_FACILITY_SLOTS[sc.hallId] || []).find(s => s.id === sc.slotId);
-    const items = collectSwappableItems(ctx.stat, sc.hallId, slotDef, sc.showAll);
+    const items = collectSwappableItems(ctx.stat, sc.hallId, slotDef);
 
     modal.innerHTML = `
       <div class="swap-box">
-        <div class="slot-head">
+        <div class="modal-head">
           <div>
-            <div class="sec-title">更换「${esc(slotDef?.slotName || '设施')}」器物</div>
-            <div class="sec-sub">可从主角器物栏与储物袋中选择合适物品装入此槽，效果完全按原物描述生效。</div>
+            <div class="sec-title">更换「${esc(slotDef?.slotName || '设施')}」</div>
+            <div class="sec-sub">仅列出器物栏与储物袋中确属此类设施的物品，效果按原物描述生效。</div>
           </div>
           <button type="button" class="t-btn sq" data-close-swap="1">×</button>
         </div>
-        <div class="btn-row" style="justify-content:space-between;align-items:center;">
-          <span class="sec-sub">当前匹配物品：${items.length} 件</span>
-          <button type="button" class="pill-btn" data-toggle-swap-all="1">${sc.showAll ? '仅看推荐匹配器物' : '显示全部器物与储物袋'}</button>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto;">
+        <div class="sec-sub">适配物品：${items.length} 件</div>
+        <div class="swap-list">
           ${
             items.length
               ? items
                   .map(
                     (it, idx) => `<div class="list-row" style="align-items:flex-start;">
-                      <div style="flex:1;min-width:0;">
+                      <div class="list-row-main">
                         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                           <b style="color:var(--gold-hi);">${esc(it.name)}</b>
                           <span class="hc-tag gold">${formatTierLabel(it.tier)}</span>
@@ -638,11 +639,11 @@ export class ManorHudController {
                         </div>
                         <div class="sec-sub" style="margin-top:4px;">${esc(it.desc)}</div>
                       </div>
-                      <button type="button" class="pill-btn gold" data-equip-swap-idx="${idx}">装入此槽</button>
+                      <button type="button" class="pill-btn gold" data-equip-swap-idx="${idx}">装入</button>
                     </div>`
                   )
                   .join('')
-              : '<div class="empty-box">未找到推荐匹配的器物，可点击右上「显示全部器物与储物袋」手动挑选任意物品。</div>'
+              : '<div class="empty-box">暂无适配此槽的器物。<br/>当你在游历中获得对应的设施类物品后，就能在此更换。</div>'
           }
         </div>
       </div>
@@ -705,7 +706,7 @@ export class ManorHudController {
         return;
       }
 
-      const el = e.target.closest('[data-open-hall],[data-close-l2],[data-switch-hall],[data-switch-subtab],[data-jump-hall],[data-open-plot-modal],[data-close-plot-modal],[data-unlock-plot],[data-upg-plot-sp],[data-plant-item],[data-harvest-plot],[data-uproot-plot],[data-upg-building],[data-upg-fac],[data-unequip-fac],[data-swap-fac],[data-close-swap],[data-toggle-swap-all],[data-equip-swap-idx],[data-select-recipe],[data-start-alchemy],[data-start-custom-alchemy],[data-start-forge],[data-temper-artifact],[data-toggle-pet],[data-feed-pet],[data-edit-portrait],[data-pick-rec],[data-gift-mood],[data-gift-next-phrase],[data-confirm-gift]');
+      const el = e.target.closest('[data-open-hall],[data-close-l2],[data-switch-hall],[data-switch-subtab],[data-jump-hall],[data-open-plot-modal],[data-close-plot-modal],[data-unlock-plot],[data-upg-plot-sp],[data-plant-item],[data-harvest-plot],[data-uproot-plot],[data-upg-building],[data-upg-fac],[data-unequip-fac],[data-swap-fac],[data-close-swap],[data-equip-swap-idx],[data-select-recipe],[data-start-alchemy],[data-start-custom-alchemy],[data-start-forge],[data-temper-artifact],[data-toggle-pet],[data-feed-pet],[data-edit-portrait],[data-pick-rec],[data-gift-mood],[data-gift-next-phrase],[data-confirm-gift]');
       if (!el) return;
 
       const settings = loadSettings();
@@ -887,20 +888,13 @@ export class ManorHudController {
       }
       if (el.dataset.swapFac) {
         const [hallId, slotId] = el.dataset.swapFac.split(':');
-        this.uiState.swapContext = { hallId, slotId, showAll: false };
+        this.uiState.swapContext = { hallId, slotId };
         this.renderSwapModal(ctx);
         return;
       }
       if (el.dataset.closeSwap) {
         this.uiState.swapContext = null;
         this.renderSwapModal(ctx);
-        return;
-      }
-      if (el.dataset.toggleSwapAll) {
-        if (this.uiState.swapContext) {
-          this.uiState.swapContext.showAll = !this.uiState.swapContext.showAll;
-          this.renderSwapModal(ctx);
-        }
         return;
       }
       if (el.dataset.equipSwapIdx !== undefined) {
