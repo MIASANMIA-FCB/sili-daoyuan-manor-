@@ -156,6 +156,10 @@ export async function initDaoyuanManorExtension() {
   };
 
   ensureImageLibraryLoaded(false).then(() => hud.render());
+  // 延迟 3 秒二次补拉道渊工坊 MOD 立绘（防止工坊远端脚本晚于本扩展加载完成）
+  setTimeout(() => {
+    ensureImageLibraryLoaded(false).then(() => hud.render());
+  }, 3200);
   return hud;
 }
 

@@ -298,6 +298,17 @@ export function subscribeHostEvents(onTurnAdvance, onStateRefresh) {
     }
   } catch {}
 
+  // 3. 监听道渊工坊 MOD / 状态栏立绘更新广播事件
+  try {
+    const onImgChanged = () => { onStateRefresh?.(); };
+    hw.addEventListener('daoyuan_portraits_changed', onImgChanged);
+    hw.addEventListener('daoyuan_images_changed', onImgChanged);
+    stops.push(() => {
+      hw.removeEventListener('daoyuan_portraits_changed', onImgChanged);
+      hw.removeEventListener('daoyuan_images_changed', onImgChanged);
+    });
+  } catch {}
+
   return () => {
     while (stops.length) {
       try { stops.pop()(); } catch {}

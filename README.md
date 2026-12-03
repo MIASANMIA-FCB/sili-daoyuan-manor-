@@ -1,6 +1,6 @@
 # 道渊 · 玄天仙庄（真·种田流 SillyTavern 原生拓展）
 
-专为《道渊》v5.5.7 角色卡「真·种田流」气运打造的 **SillyTavern 原生第三方插件**（纯浏览器 ES Modules + Shadow DOM 样式隔离，无需构建，100% 独立运行，同时兼容与 `Huamuy/daoyuan-mystic-eye` 魔眼视界共存）。
+专为《道渊》v5.5.7 角色卡「真·种田流」气运打造的 **SillyTavern 原生第三方插件**（纯浏览器 ES Modules + Shadow DOM 样式隔离，无需构建，开箱即用）。
 
 ## 安装方式（SillyTavern）
 1. 将整个 `daoyuan-manor` 文件夹复制到 SillyTavern 扩展目录：

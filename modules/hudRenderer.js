@@ -154,28 +154,33 @@ export class ManorHudController {
 
   getViewport() {
     const hw = getHostWindow();
-    return { width: hw.innerWidth || 1024, height: hw.innerHeight || 768 };
+    const vv = hw.visualViewport;
+    return {
+      width: Math.round(vv?.width || hw.innerWidth || 1024),
+      height: Math.round(vv?.height || hw.innerHeight || 768),
+    };
   }
 
   applySavedLayout() {
     const vp = this.getViewport();
     const saved = loadLayout();
-    const isMobile = vp.width <= 720;
+    const isMobile = vp.width <= 680;
     const mysticExists = hasMysticEyeInstalled();
 
-    const defaultW = isMobile ? Math.max(330, vp.width - 14) : Math.min(1040, Math.round(vp.width * 0.86));
-    const defaultH = isMobile ? Math.max(460, vp.height - 24) : Math.min(680, Math.round(vp.height * 0.84));
+    const defaultW = isMobile ? Math.max(320, vp.width - 12) : Math.min(1040, Math.round(vp.width * 0.86));
+    const defaultH = isMobile ? Math.max(420, Math.round(vp.height * 0.88)) : Math.min(680, Math.round(vp.height * 0.84));
     const defaultLeft = Math.max(6, Math.round((vp.width - defaultW) / 2));
-    const defaultTop = Math.max(6, Math.round((vp.height - defaultH) / 2));
+    const defaultTop = Math.max(8, Math.round((vp.height - defaultH) / 2));
 
-    // 若已安装魔眼视界，默认悬浮球自动向下错开 56px 避免重叠
-    const defaultOrbLeft = Math.max(10, vp.width - 148);
+    // 若已安装魔眼视界，默认悬浮球自动错开避免重叠
+    const defaultOrbLeft = Math.max(10, vp.width - 138);
     const defaultOrbTop = mysticExists ? Math.min(vp.height - 60, 146) : 86;
 
-    const w = Math.min(vp.width - 10, Math.max(330, saved?.w || defaultW));
-    const h = Math.min(vp.height - 10, Math.max(380, saved?.h || defaultH));
-    const left = Math.max(5, Math.min(vp.width - w - 5, saved?.left ?? defaultLeft));
-    const top = Math.max(5, Math.min(vp.height - h - 5, saved?.top ?? defaultTop));
+    // 手机竖屏强制贴合当前视口宽高，避免旧桌面尺寸缓存撑破屏幕导致下半截划不动
+    const w = isMobile ? defaultW : Math.min(vp.width - 10, Math.max(330, saved?.w || defaultW));
+    const h = isMobile ? defaultH : Math.min(vp.height - 10, Math.max(380, saved?.h || defaultH));
+    const left = isMobile ? defaultLeft : Math.max(5, Math.min(vp.width - w - 5, saved?.left ?? defaultLeft));
+    const top = isMobile ? defaultTop : Math.max(5, Math.min(vp.height - h - 5, saved?.top ?? defaultTop));
     const orbLeft = Math.max(6, Math.min(vp.width - 120, saved?.orbLeft ?? defaultOrbLeft));
     const orbTop = Math.max(6, Math.min(vp.height - 46, saved?.orbTop ?? defaultOrbTop));
 
