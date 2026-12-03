@@ -47,6 +47,7 @@ import {
   renderForgeWorkspace,
   renderGiftWorkspace,
   renderPetsWorkspace,
+  renderPlotActionModal,
 } from './hallWorkspaces.js';
 
 const HOST_ID = 'dy-manor-shadow-host';
@@ -66,9 +67,8 @@ export class ManorHudController {
       activeHall: 'field',
       activeSubTab: 'work', // 'work' | 'config'
       selectedCard: 'field',
-      selectedPlotId: 0,
+      plotModalId: null,
       seedSearch: '',
-      showAllSeedBag: false,
       selectedRecipeId: BREAKTHROUGH_RECIPES[0].id,
       customPillName: '',
       forgeTargetName: '',
@@ -121,6 +121,7 @@ export class ManorHudController {
         <div class="stage">
           <div class="l1-dual" id="dy-l1"></div>
           <div class="l2-overlay" id="dy-l2"></div>
+          <div class="swap-modal" id="dy-plot-modal"></div>
           <div class="swap-modal" id="dy-swap-modal"></div>
         </div>
         <div class="resize-handle" id="dy-resizer"></div>
@@ -324,7 +325,15 @@ export class ManorHudController {
     this.renderTopBar(ctx);
     this.renderLevel1(ctx);
     this.renderLevel2(ctx);
+    this.renderPlotModal(ctx);
     this.renderSwapModal(ctx);
+  }
+
+  renderPlotModal(ctx) {
+    const modal = this.shadow.getElementById('dy-plot-modal');
+    const html = renderPlotActionModal(ctx, this.uiState);
+    modal.classList.toggle('is-open', Boolean(html));
+    modal.innerHTML = html;
   }
 
   renderTopBar(ctx) {
@@ -504,29 +513,33 @@ export class ManorHudController {
 
     const tabLabels =
       activeHall === 'gift'
-        ? { work: '工作区 · 赠礼结缘', config: '庄园总览与共鸣' }
+        ? { work: '赠礼结缘', config: '庄园共鸣' }
         : {
             work:
               activeHall === 'field'
-                ? '工作区 · 玄天九亩灵田'
+                ? '九亩灵田'
                 : activeHall === 'alchemy'
-                  ? '工作区 · 突破丹方与开炉'
+                  ? '丹方开炉'
                   : activeHall === 'forge'
-                    ? '工作区 · 锻造与器物温养'
-                    : '工作区 · 灵宠驻守与喂养',
-            config: '殿宇升级与设施配置（1~9阶可换）',
+                    ? '锻器温养'
+                    : '灵宠驻守',
+            config: '殿宇与器物',
           };
 
     let bodyHtml = '';
     if (activeSubTab === 'work') {
-      if (activeHall === 'field') bodyHtml = renderFieldWorkspace(ctx, this.uiState);
+      if (activeHall === 'field') bodyHtml = renderFieldWorkspace(ctx);
       else if (activeHall === 'alchemy') bodyHtml = renderAlchemyWorkspace(ctx, this.uiState);
       else if (activeHall === 'forge') bodyHtml = renderForgeWorkspace(ctx, this.uiState);
       else if (activeHall === 'pets') bodyHtml = renderPetsWorkspace(ctx);
       else bodyHtml = renderGiftWorkspace(ctx, this.uiState);
     } else {
-      if (activeHall === 'gift') bodyHtml = renderManorOverviewTab(ctx.state, ctx.bonuses);
-      else bodyHtml = renderFacilityConfigTab(activeHall, ctx.state, ctx.bonuses, []);
+      if (activeHall === 'gift') {
+        bodyHtml = renderManorOverviewTab(ctx.state, ctx.bonuses);
+      } else {
+        const gauges = this.buildHallGauges(activeHall, ctx);
+        bodyHtml = renderFacilityConfigTab(activeHall, ctx.state, ctx.bonuses, gauges);
+      }
     }
 
     l2.innerHTML = `
@@ -546,6 +559,44 @@ export class ManorHudController {
       </div>
       <div class="l2-body">${bodyHtml}</div>
     `;
+  }
+
+  buildHallGauges(hallId, ctx) {
+    const { hero, state, bonuses } = ctx;
+    if (hallId === 'field') {
+      const readyCount = state.plots.filter((p, i) => i < state.unlockedCount && p.herb && p.herb.stage >= p.herb.maxStage).length;
+      return [
+        { label: '已开垦灵田', valText: `${state.unlockedCount}/9 亩`, pct: (state.unlockedCount / 9) * 100 },
+        { label: '综合生长加速', valText: `+${bonuses.fieldGrowthPct}%`, pct: Math.min(100, 18 + bonuses.fieldGrowthPct / 2.5), gold: true },
+        { label: '珍稀变异概率', valText: `+${bonuses.fieldMutatePct}%`, pct: Math.min(100, 10 + bonuses.fieldMutatePct * 1.6) },
+        { label: '当前成熟可采', valText: `${readyCount} 株`, pct: readyCount > 0 ? 100 : 6, gold: readyCount > 0 },
+      ];
+    }
+    if (hallId === 'alchemy') {
+      const alch = hero.炼丹 || {};
+      const totalRate = Math.min(99, Number(alch.成功率 || 0) + bonuses.alchemySuccessBonus);
+      return [
+        { label: '综合炼丹成功率', valText: `${totalRate}%`, pct: totalRate, gold: true },
+        { label: '丹道熟练度', valText: `${Number(alch.熟练度 || 0)}%`, pct: Number(alch.熟练度 || 0) },
+        { label: '丹纹极品率加成', valText: `+${bonuses.alchemyQualityPct}%`, pct: Math.min(100, 12 + bonuses.alchemyQualityPct) },
+      ];
+    }
+    if (hallId === 'forge') {
+      const forge = hero.炼器 || {};
+      const totalRate = Math.min(99, Number(forge.成功率 || 0) + bonuses.forgeSuccessBonus);
+      return [
+        { label: '综合炼器成功率', valText: `${totalRate}%`, pct: totalRate, gold: true },
+        { label: '器道熟练度', valText: `${Number(forge.熟练度 || 0)}%`, pct: Number(forge.熟练度 || 0) },
+        { label: '每轮器灵温养修复', valText: `-${bonuses.forgeRepairPerTurn}%/轮`, pct: Math.min(100, bonuses.forgeRepairPerTurn * 10) },
+      ];
+    }
+    if (hallId === 'pets') {
+      return [
+        { label: '驻守灵宠席位', valText: `${bonuses.activePets.length}/${bonuses.maxPetSlots} 席`, pct: (bonuses.activePets.length / Math.max(1, bonuses.maxPetSlots)) * 100, gold: true },
+        { label: '灵宠协同加速', valText: `+${bonuses.petSpeedBonusPct}%`, pct: Math.min(100, 10 + bonuses.petSpeedBonusPct) },
+      ];
+    }
+    return [];
   }
 
   renderSwapModal(ctx) {
@@ -614,7 +665,9 @@ export class ManorHudController {
       const t = e.target;
       if (t.id === 'dy-seed-search') {
         this.uiState.seedSearch = t.value;
-        this.renderLevel2(this.getRenderContext());
+        this.renderPlotModal(this.getRenderContext());
+        const inp = this.shadow.getElementById('dy-seed-search');
+        if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
       } else if (t.id === 'dy-custom-pill-name') {
         this.uiState.customPillName = t.value;
       } else if (t.id === 'dy-forge-name') {
@@ -641,7 +694,18 @@ export class ManorHudController {
     });
 
     this.shadow.addEventListener('click', async e => {
-      const el = e.target.closest('[data-open-hall],[data-close-l2],[data-switch-hall],[data-switch-subtab],[data-jump-hall],[data-select-plot],[data-unlock-plot],[data-upg-plot-sp],[data-toggle-all-seed],[data-plant-item],[data-harvest-plot],[data-uproot-plot],[data-upg-building],[data-upg-fac],[data-unequip-fac],[data-swap-fac],[data-close-swap],[data-toggle-swap-all],[data-equip-swap-idx],[data-select-recipe],[data-start-alchemy],[data-start-custom-alchemy],[data-start-forge],[data-temper-artifact],[data-toggle-pet],[data-feed-pet],[data-edit-portrait],[data-pick-rec],[data-gift-mood],[data-gift-next-phrase],[data-confirm-gift]');
+      if (e.target.id === 'dy-plot-modal') {
+        this.uiState.plotModalId = null;
+        this.renderPlotModal(this.getRenderContext());
+        return;
+      }
+      if (e.target.id === 'dy-swap-modal') {
+        this.uiState.swapContext = null;
+        this.renderSwapModal(this.getRenderContext());
+        return;
+      }
+
+      const el = e.target.closest('[data-open-hall],[data-close-l2],[data-switch-hall],[data-switch-subtab],[data-jump-hall],[data-open-plot-modal],[data-close-plot-modal],[data-unlock-plot],[data-upg-plot-sp],[data-plant-item],[data-harvest-plot],[data-uproot-plot],[data-upg-building],[data-upg-fac],[data-unequip-fac],[data-swap-fac],[data-close-swap],[data-toggle-swap-all],[data-equip-swap-idx],[data-select-recipe],[data-start-alchemy],[data-start-custom-alchemy],[data-start-forge],[data-temper-artifact],[data-toggle-pet],[data-feed-pet],[data-edit-portrait],[data-pick-rec],[data-gift-mood],[data-gift-next-phrase],[data-confirm-gift]');
       if (!el) return;
 
       const settings = loadSettings();
@@ -652,12 +716,14 @@ export class ManorHudController {
         this.uiState.selectedCard = el.dataset.openHall;
         this.uiState.activeHall = el.dataset.openHall;
         this.uiState.activeSubTab = 'work';
+        this.uiState.plotModalId = null;
         this.uiState.l2Open = true;
         this.render();
         return;
       }
       if (el.dataset.closeL2) {
         this.uiState.l2Open = false;
+        this.uiState.plotModalId = null;
         this.render();
         return;
       }
@@ -665,24 +731,27 @@ export class ManorHudController {
         this.uiState.activeHall = el.dataset.switchHall || el.dataset.jumpHall;
         this.uiState.selectedCard = this.uiState.activeHall;
         this.uiState.activeSubTab = 'work';
+        this.uiState.plotModalId = null;
         this.render();
         return;
       }
       if (el.dataset.switchSubtab) {
         this.uiState.activeSubTab = el.dataset.switchSubtab;
+        this.uiState.plotModalId = null;
         this.render();
         return;
       }
 
-      // 灵药园操作
-      if (el.dataset.selectPlot !== undefined) {
-        this.uiState.selectedPlotId = Number(el.dataset.selectPlot) || 0;
-        this.render();
+      // 灵药园弹窗操作
+      if (el.dataset.openPlotModal !== undefined) {
+        this.uiState.plotModalId = Number(el.dataset.openPlotModal) || 0;
+        this.uiState.seedSearch = '';
+        this.renderPlotModal(ctx);
         return;
       }
-      if (el.dataset.toggleAllSeed) {
-        this.uiState.showAllSeedBag = !this.uiState.showAllSeedBag;
-        this.render();
+      if (el.dataset.closePlotModal) {
+        this.uiState.plotModalId = null;
+        this.renderPlotModal(ctx);
         return;
       }
       if (el.dataset.unlockPlot !== undefined) {
@@ -731,6 +800,7 @@ export class ManorHudController {
         if (!res.ok) { showToast('储物袋原物不足，无法播种', 'warning'); return; }
         st.plots[plotIdx].herb = { name: itemName, desc: itemDesc, stage: 0, maxStage: 5, mutated: false };
         saveManorState(st);
+        this.uiState.plotModalId = null;
         showToast(`已消耗「${itemName}」×1 播入${st.plots[plotIdx].name}灵田`, 'success');
         this.render();
         return;
@@ -757,6 +827,7 @@ export class ManorHudController {
         st.plots[idx].herb = null;
         st.totalHarvested = (st.totalHarvested || 0) + yieldQty;
         saveManorState(st);
+        this.uiState.plotModalId = null;
         showToast(`采收成功！获得「${outName}」×${yieldQty} 已入储物袋`, 'success');
         this.render();
         return;
@@ -766,6 +837,7 @@ export class ManorHudController {
         const st = loadManorState();
         st.plots[idx].herb = null;
         saveManorState(st);
+        this.uiState.plotModalId = null;
         showToast('已清理该块灵田', 'info');
         this.render();
         return;

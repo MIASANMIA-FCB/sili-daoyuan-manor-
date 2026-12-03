@@ -382,15 +382,27 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
   scrollbar-width: thin; scrollbar-color: rgba(216,184,120,0.32) transparent;
 }
 
-/* 通用玻璃卡、英雄横幅、仪表盘 */
+/* 通用玻璃卡、精简单行摘要条、英雄横幅、仪表盘 */
+.compact-strip {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px;
+  padding: 8px 12px; border-radius: 11px; flex-shrink: 0; max-width: 100%; min-width: 0;
+  background: linear-gradient(135deg, rgba(16, 33, 38, 0.8), rgba(9, 18, 22, 0.86));
+  border: 1px solid rgba(216,184,120,0.34);
+  font-size: 11.5px; color: var(--sub);
+}
+.compact-strip b { color: var(--gold-hi); }
+.compact-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
 .glass-box {
-  border-radius: 13px; padding: 12px 14px; flex-shrink: 0;
+  border-radius: 13px; padding: 12px 13px; flex-shrink: 0;
+  max-width: 100%; min-width: 0; overflow: hidden;
   background: var(--card); border: 1px solid rgba(216,184,120,0.24);
   box-shadow: inset 0 1px 0 rgba(255,255,255,0.12);
 }
 .hero-banner {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
   border-radius: 13px; padding: 12px 14px; flex-shrink: 0;
+  max-width: 100%; min-width: 0; overflow: hidden;
   background: linear-gradient(135deg, rgba(18, 36, 41, 0.82), rgba(9, 18, 22, 0.86));
   border: 1px solid rgba(216,184,120,0.42);
 }
@@ -402,59 +414,65 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
   color: var(--gold-hi); font-size: 18px; font-weight: 700;
 }
 .sec-title { font-size: 15px; font-weight: 700; color: var(--gold-hi); letter-spacing: 0.8px; }
-.sec-sub { font-size: 11.5px; color: var(--sub); line-height: 1.48; margin-top: 2px; }
+.sec-sub { font-size: 11.5px; color: var(--sub); line-height: 1.48; margin-top: 2px; word-break: break-word; }
 
-.gauge-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px 14px; margin-top: 8px; }
-.gauge-item { display: flex; flex-direction: column; gap: 4px; }
+.gauge-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); gap: 8px 14px; margin-top: 8px; }
+.gauge-item { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .gauge-row { display: flex; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--sub); }
 .gauge-row b { color: var(--gold-hi); font-family: ui-monospace, Consolas, monospace; }
 .gauge-track { height: 5px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; }
 .gauge-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #56a897, #9ff2e2); }
 .gauge-fill.gold { background: linear-gradient(90deg, #c69948, #fae5b5); }
 
-/* 灵药园九宫格 + 详情分栏 */
-.split-2 { display: grid; grid-template-columns: 1.35fr 1fr; gap: 12px; align-items: start; }
-.plots-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+/* 灵药园严格等宽 3×3 九宫格（永不超宽截断） */
+.plots-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+  max-width: 100%;
+}
 .plot-tile {
-  position: relative; border-radius: 12px; padding: 10px 6px; min-height: 110px; cursor: pointer;
+  position: relative; border-radius: 12px; padding: 24px 6px 10px 6px; min-height: 116px;
+  min-width: 0; width: 100%; cursor: pointer;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
-  background: rgba(11, 22, 26, 0.74); border: 1px solid rgba(114,199,184,0.26);
-  transition: all 0.18s;
+  background: rgba(11, 22, 26, 0.74); border: 1px solid rgba(114,199,184,0.28);
+  transition: all 0.18s; overflow: hidden;
 }
 .plot-tile:hover { border-color: var(--gold); transform: translateY(-2px); }
-.plot-tile.selected { border-color: var(--gold-hi); box-shadow: 0 0 18px rgba(216,184,120,0.3); }
-.plot-tile.ready { border-color: rgba(248,228,184,0.82); background: linear-gradient(155deg, rgba(46,38,20,0.56), rgba(14,20,22,0.78)); }
-.plot-tile.locked { opacity: 0.76; border-style: dashed; border-color: rgba(216,184,120,0.28); }
+.plot-tile.ready { border-color: rgba(248,228,184,0.85); background: linear-gradient(155deg, rgba(46,38,20,0.58), rgba(14,20,22,0.8)); box-shadow: 0 0 14px rgba(216,184,120,0.22); }
+.plot-tile.locked { opacity: 0.78; border-style: dashed; border-color: rgba(216,184,120,0.28); }
 .plot-tl { position: absolute; top: 5px; left: 6px; font-size: 9.5px; color: var(--muted); }
-.plot-tr { position: absolute; top: 5px; right: 5px; font-size: 9px; padding: 1px 5px; border-radius: 999px; background: rgba(0,0,0,0.45); border: 1px solid currentColor; }
-.plot-name { font-size: 12px; font-weight: 700; color: var(--text); text-align: center; }
-.plot-bar { width: 82%; height: 4px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; }
+.plot-tr { position: absolute; top: 5px; right: 5px; font-size: 9px; padding: 1px 5px; border-radius: 999px; background: rgba(0,0,0,0.45); border: 1px solid currentColor; white-space: nowrap; }
+.plot-name { font-size: 12px; font-weight: 700; color: var(--text); text-align: center; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plot-bar { width: 84%; height: 4px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; }
 .plot-bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #58a898, #9ef0e0); }
 .plot-tile.ready .plot-bar-fill { background: linear-gradient(90deg, #c69a49, #f9e4b4); }
 
 /* 设施与器物可替换槽位卡片 */
-.slot-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(235px, 1fr)); gap: 10px; }
+.slot-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 10px; }
 .slot-card {
-  border-radius: 12px; padding: 12px; background: rgba(10, 20, 24, 0.74);
-  border: 1px solid rgba(216,184,120,0.24); display: flex; flex-direction: column; gap: 7px;
+  border-radius: 12px; padding: 12px; min-width: 0; max-width: 100%;
+  background: rgba(10, 20, 24, 0.74); border: 1px solid rgba(216,184,120,0.24);
+  display: flex; flex-direction: column; gap: 7px;
 }
 .slot-card.custom-equipped {
   border-color: rgba(114, 199, 184, 0.65);
   background: linear-gradient(155deg, rgba(16, 36, 40, 0.78), rgba(9, 18, 22, 0.84));
 }
-.slot-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
-.slot-name { font-size: 13.5px; font-weight: 700; color: var(--gold-hi); }
+.slot-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.slot-name { font-size: 13.5px; font-weight: 700; color: var(--gold-hi); word-break: break-word; }
 .slot-tier { font-size: 10.5px; padding: 1px 7px; border-radius: 999px; background: rgba(216,184,120,0.16); border: 1px solid rgba(216,184,120,0.45); color: var(--gold-hi); white-space: nowrap; }
 .slot-pips { display: flex; gap: 3px; }
 .slot-pip { flex: 1; height: 4px; border-radius: 2px; background: rgba(255,255,255,0.1); }
 .slot-pip.on { background: linear-gradient(90deg, #6dc4b4, #f0d494); }
-.slot-desc { font-size: 11.5px; color: var(--sub); line-height: 1.5; flex: 1; }
+.slot-desc { font-size: 11.5px; color: var(--sub); line-height: 1.5; flex: 1; word-break: break-word; }
 .slot-origin { font-size: 10.5px; color: var(--jade-hi); }
 
 /* 配方卡（炼丹房突破丹方） */
-.recipe-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 9px; }
+.recipe-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 215px), 1fr)); gap: 9px; }
 .recipe-card {
-  border-radius: 12px; padding: 11px 12px; cursor: pointer;
+  border-radius: 12px; padding: 11px 12px; cursor: pointer; min-width: 0; max-width: 100%;
   background: rgba(10, 20, 24, 0.72); border: 1px solid rgba(216,184,120,0.22);
   display: flex; flex-direction: column; gap: 6px; transition: all 0.18s;
 }
@@ -473,9 +491,9 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
 /* 通用按钮、表单、列表与头像 */
 .btn-row { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 6px; }
 .pill-btn {
-  padding: 6px 13px; border-radius: 999px; border: 1px solid rgba(114,199,184,0.45);
+  padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(114,199,184,0.45);
   background: rgba(114,199,184,0.12); color: #def7f1; font-family: inherit; font-size: 12px;
-  cursor: pointer; white-space: nowrap; transition: all 0.18s;
+  cursor: pointer; white-space: nowrap; flex-shrink: 0; transition: all 0.18s;
 }
 .pill-btn:hover { border-color: var(--jade-hi); background: rgba(114,199,184,0.26); }
 .pill-btn.gold {
@@ -490,6 +508,7 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
 .g-input, .g-select, .g-textarea {
   background: rgba(7, 14, 17, 0.78); border: 1px solid rgba(255,255,255,0.18);
   border-radius: 10px; color: var(--text); font-family: inherit; font-size: 12.5px; padding: 7px 11px; outline: none;
+  max-width: 100%; min-width: 0;
 }
 .g-input:focus, .g-select:focus, .g-textarea:focus { border-color: var(--gold); }
 .g-textarea { width: 100%; min-height: 82px; resize: vertical; line-height: 1.6; }
@@ -497,7 +516,13 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
 .list-row {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 9px 11px; border-radius: 10px; background: rgba(10, 19, 23, 0.66);
-  border: 1px solid rgba(255,255,255,0.09);
+  border: 1px solid rgba(255,255,255,0.09); max-width: 100%; min-width: 0;
+}
+.list-row-main { flex: 1; min-width: 0; }
+.list-row-desc {
+  font-size: 11px; color: var(--sub); line-height: 1.42; margin-top: 2px;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; word-break: break-word;
 }
 .portrait-box {
   width: 48px; height: 58px; border-radius: 9px; flex-shrink: 0; overflow: hidden;
@@ -506,10 +531,11 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
 }
 .portrait-box img { width: 100%; height: 100%; object-fit: cover; object-position: center top; }
 
-.entity-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 10px; }
+.entity-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 215px), 1fr)); gap: 10px; }
 .entity-card {
-  border-radius: 12px; padding: 11px; background: rgba(11, 21, 25, 0.74);
-  border: 1px solid rgba(255,255,255,0.1); display: flex; flex-direction: column; gap: 8px;
+  border-radius: 12px; padding: 11px; min-width: 0; max-width: 100%;
+  background: rgba(11, 21, 25, 0.74); border: 1px solid rgba(255,255,255,0.1);
+  display: flex; flex-direction: column; gap: 8px;
 }
 .entity-card.on { border-color: rgba(114,199,184,0.72); box-shadow: 0 0 16px rgba(114,199,184,0.16); }
 
@@ -518,19 +544,20 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
   border: 1px dashed rgba(255,255,255,0.14); border-radius: 12px; line-height: 1.65;
 }
 
-/* 替换器物弹窗 */
+/* 灵田点击操作浮窗 & 替换器物浮窗 */
 .swap-modal {
   position: absolute; inset: 0; z-index: 35; display: none;
-  align-items: center; justify-content: center; padding: 14px;
+  align-items: center; justify-content: center; padding: 12px;
   background: rgba(4, 10, 13, 0.78); backdrop-filter: blur(12px);
 }
 .swap-modal.is-open { display: flex; }
 .swap-box {
-  width: 100%; max-width: 540px; max-height: 86%;
+  width: 100%; max-width: 480px; max-height: 86%;
   overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y;
-  border-radius: 14px; padding: 15px;
+  border-radius: 14px; padding: 14px 15px;
   background: linear-gradient(155deg, var(--bg1), var(--bg0));
-  border: 1px solid rgba(216,184,120,0.55);
+  border: 1px solid rgba(216,184,120,0.58);
+  box-shadow: 0 20px 56px rgba(0,0,0,0.75);
   display: flex; flex-direction: column; gap: 10px;
 }
 
@@ -577,11 +604,11 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
   .hero-note { font-size: 9.5px; }
   .hero-foot .pill-btn { width: 100%; text-align: center; padding: 5px 8px; font-size: 11px; }
 
-  /* 二级全屏面板窄屏适配 */
-  .split-2 { grid-template-columns: 1fr; }
-  .plots-grid { gap: 6px; }
-  .plot-tile { min-height: 98px; padding: 8px 4px; }
-  .slot-grid, .recipe-grid, .entity-grid { grid-template-columns: 1fr; }
+  /* 二级全屏面板窄屏适配（全部 minmax(0, 1fr) 绝不超宽截断） */
+  .plots-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .plot-tile { min-height: 102px; padding: 22px 4px 8px 4px; }
+  .plot-name { font-size: 11px; }
+  .slot-grid, .recipe-grid, .entity-grid { grid-template-columns: minmax(0, 1fr); }
 }
 `;
 }
