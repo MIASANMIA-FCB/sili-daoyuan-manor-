@@ -3,10 +3,26 @@
  * - 灵石三品体系：中品 / 上品 / 极品灵石（1:100 换算，无下品灵石）
  * - 四大殿宇专属古风晋升名（Lv.1~Lv.5 各具特色，升阶收益丰厚）
  * - 殿内设施 1~9 阶定位为精细辅助增幅，与整体殿宇大升阶拉开层次
- * - 炼丹房突破丹方：完整收录《道渊》玄天界一阶至八阶突破丹药精确主/辅药配方
+ * - 炼丹 / 炼器品阶序列：对齐《道渊》原卡 ZOD 规则（未入门 → 一阶 ~ 十二阶，熟练度满 100 升阶并清零）
  */
 
 export const TIER_LABELS = ['', '一阶', '二阶', '三阶', '四阶', '五阶', '六阶', '七阶', '八阶', '九阶'];
+
+export const CRAFT_SKILL_LADDER = [
+  '未入门',
+  '一阶',
+  '二阶',
+  '三阶',
+  '四阶',
+  '五阶',
+  '六阶',
+  '七阶',
+  '八阶',
+  '九阶',
+  '十阶',
+  '十一阶',
+  '十二阶',
+];
 
 export const PLOT_NAMES = ['甲号', '乙号', '丙号', '丁号', '戊号', '己号', '庚号', '辛号', '壬号'];
 
@@ -54,7 +70,6 @@ export const HALL_BUILDING_TIERS = {
   ],
 };
 
-// 兼容兜底数组
 export const BUILDING_TIERS = HALL_BUILDING_TIERS.field;
 
 export function getBuildingTierInfo(hallId, lv = 1) {
@@ -76,10 +91,8 @@ export const MANOR_RESONANCE = [
   { lv: 5, title: '五阶 · 太初道域', desc: '四殿齐达 Lv.5：全庄园运转 +180% · 丹器 +30% · 灵植变异 +20% · 每轮反哺灵力 +30 与修为 +8！' },
 ];
 
-// 预置小设施从一阶升至九阶的灵石消耗（单位：中品灵石）
 export const FACILITY_TIER_COSTS = [0, 0, 150, 450, 1200, 3200, 8000, 20000, 50000, 120000];
 
-// 按草药 1~9 阶区分：灵石催熟 1 轮消耗（单位：中品灵石）与成熟所需总轮数
 export const HERB_ACCELERATE_COSTS = [0, 30, 80, 200, 600, 1800, 5000, 15000, 40000, 100000];
 export const HERB_MAX_STAGES = [0, 3, 4, 5, 6, 7, 8, 9, 10, 12];
 
@@ -115,7 +128,6 @@ export function getHerbMaxStage(tier) {
   return HERB_MAX_STAGES[t] || 5;
 }
 
-// 四大殿宇各自 5 个可替换设施/器物槽位（辅助微调定位，与整体殿宇大升阶区分）
 export const HALL_FACILITY_SLOTS = {
   field: [
     { id: 'soil', slotName: '灵壤槽', defaultName: '普通黑灵土', defaultDesc: '基础耕作灵壤，每升一阶小幅加快灵植生长（+4%/阶）。' },
@@ -276,4 +288,58 @@ export function detectItemTier(name, obj) {
 export function formatTierLabel(tier) {
   const t = Math.max(1, Math.min(9, Math.round(Number(tier) || 1)));
   return TIER_LABELS[t] || '一阶';
+}
+
+/**
+ * 获取当前炼丹/炼器阶级在《道渊》序列中的下标及下一阶名称
+ */
+export function resolveNextCraftTier(currentTierStr = '未入门') {
+  const clean = String(currentTierStr || '未入门').trim();
+  const idx = CRAFT_SKILL_LADDER.findIndex(t => clean.includes(t));
+  const curIdx = idx >= 0 ? idx : 0;
+  const curLabel = CRAFT_SKILL_LADDER[curIdx];
+  const nextLabel = CRAFT_SKILL_LADDER[Math.min(CRAFT_SKILL_LADDER.length - 1, curIdx + 1)];
+  return {
+    curIdx,
+    curLabel,
+    nextLabel,
+    canAdvance: curIdx < CRAFT_SKILL_LADDER.length - 1,
+  };
+}
+
+/**
+ * 对齐《道渊》原卡 ZOD 规则推进炼丹/炼器熟练度：
+ * 当 熟练度 >= 100 时，直接晋升 阶级（未入门 → 一阶 → 二阶…）并将 熟练度 清零。
+ */
+export function advanceCraftSkillObject(skillObj, addProf = 0, addCount = 0) {
+  if (!skillObj || typeof skillObj !== 'object') return { promoted: false };
+  const curCount = Math.max(0, Math.round(Number(skillObj.次数 || 0) || 0));
+  let curProf = Math.max(0, Number(skillObj.熟练度 || 0) || 0);
+  let curTier = String(skillObj.阶级 || '未入门').trim() || '未入门';
+
+  skillObj.次数 = curCount + Math.max(0, Math.round(addCount));
+  curProf += Math.max(0, Math.round(addProf));
+
+  let promoted = false;
+  let fromTier = curTier;
+  while (curProf >= 100) {
+    const info = resolveNextCraftTier(curTier);
+    if (!info.canAdvance) {
+      curProf = 100;
+      break;
+    }
+    curTier = info.nextLabel;
+    curProf = 0; // 严格对齐《道渊》原卡规则：满 100 升阶并清 0
+    promoted = true;
+  }
+
+  skillObj.阶级 = curTier;
+  skillObj.熟练度 = Math.max(0, Math.min(100, curProf));
+  return {
+    promoted,
+    fromTier,
+    toTier: curTier,
+    proficiency: skillObj.熟练度,
+    count: skillObj.次数,
+  };
 }

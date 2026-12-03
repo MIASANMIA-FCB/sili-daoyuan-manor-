@@ -1,8 +1,8 @@
 /**
- * 玄天仙庄 Shadow DOM 悬浮窗主渲染与交互控制器
- * - 样式完全隔离在 Shadow DOM 中（借鉴 daoyuan-mystic-eye 架构）
- * - 一级面板：左五殿无图玻璃卡 + 右跟随酒馆的 User 主角立绘面板
- * - 二级面板：全屏展开（返回按钮 + 五殿切换 + 每殿「工作区 / 殿宇升级与设施配置」双页签）
+ * 玄天仙庄 Shadow DOM 悬浮窗主渲染与交互控制器 (v1.3.0)
+ * - 全部建设与交互操作统一进入预存待办队列（enqueuePendingOp），零聊天输入框污染
+ * - 顶栏下方实时展示「待随下轮正文同步」折叠条（支持单条撤销、一键清空与可选「闭关推进本轮」）
+ * - 全界面基于 projectManorContext 乐观投影实时展示预扣后的可用灵石、库存与目标 MVU 成功率
  */
 
 import {
@@ -18,30 +18,34 @@ import {
   getHerbMaxStage,
   getNextBuildingTierInfo,
 } from '../core/manorData.js';
-import { applyGongfaProficiencyGain } from '../core/gongfaEngine.js';
 import {
   collectSwappableItems,
-  computeManorBonuses,
   formatStoneCost,
   getFacilityUpgradeCost,
   loadManorState,
-  readSpiritStones,
-  saveManorState,
-  spendSpiritStones,
 } from '../core/manorState.js';
 import {
+  HALL_CN_NAMES,
+  capturePreTurnBaseline,
+  clearAllPendingOps,
+  enqueuePendingOp,
+  projectManorContext,
+  removePendingOp,
+  summarizePendingForQuickAdvance,
+} from '../core/pendingSyncEngine.js';
+import { syncItemTaggingPrompt } from '../core/promptInjector.js';
+import {
   checkFarmingFortune,
-  fillOrSendTavernPrompt,
   getHostDocument,
   getHostWindow,
   hasMysticEyeInstalled,
   isDaoyuanCardActive,
   loadLayout,
   loadSettings,
-  mutateMvuData,
   readLatestMvuData,
   saveLayout,
   showToast,
+  triggerQuickTurnAdvance,
 } from '../core/stHostAdapter.js';
 import { stripItemTag } from '../core/itemTagParser.js';
 import { getHallImageUrl, getOrbIconUrl } from './assetRegistry.js';
@@ -73,8 +77,9 @@ export class ManorHudController {
     this.uiState = {
       l2Open: false,
       activeHall: 'field',
-      activeSubTab: 'work', // 'work' | 'config'
+      activeSubTab: 'work',
       selectedCard: 'field',
+      pendingDrawerOpen: false,
       plotModalId: null,
       seedSearch: '',
       selectedRecipeId: BREAKTHROUGH_RECIPES[0].id,
@@ -89,9 +94,9 @@ export class ManorHudController {
       giftVariantIdx: 0,
       giftDraftText: '',
       giftDraftDirty: false,
-      swapContext: null, // { hallId, slotId }
+      swapContext: null,
       feedPetName: '',
-      lightbox: null, // { hallId, lv }
+      lightbox: null,
     };
   }
 
@@ -128,6 +133,7 @@ export class ManorHudController {
             <button type="button" class="t-btn sq" id="dy-btn-close" title="收起">×</button>
           </div>
         </div>
+        <div class="pending-bar" id="dy-pending-bar"></div>
         <div class="stage">
           <div class="l1-dual" id="dy-l1"></div>
           <div class="l2-overlay" id="dy-l2"></div>
@@ -189,11 +195,9 @@ export class ManorHudController {
     const defaultLeft = Math.max(6, Math.round((vp.width - defaultW) / 2));
     const defaultTop = Math.max(8, Math.round((vp.height - defaultH) / 2));
 
-    // 若已安装魔眼视界，默认悬浮球自动错开避免重叠
-    const defaultOrbLeft = Math.max(10, vp.width - 62);
-    const defaultOrbTop = mysticExists ? Math.min(vp.height - 64, 146) : 86;
+    const defaultOrbLeft = Math.max(10, vp.width - 66);
+    const defaultOrbTop = mysticExists ? Math.min(vp.height - 60, 146) : 86;
 
-    // 手机竖屏强制贴合当前视口宽高，避免旧桌面尺寸缓存撑破屏幕导致下半截划不动
     const w = isMobile ? defaultW : Math.min(vp.width - 10, Math.max(330, saved?.w || defaultW));
     const h = isMobile ? defaultH : Math.min(vp.height - 10, Math.max(380, saved?.h || defaultH));
     const left = isMobile ? defaultLeft : Math.max(5, Math.min(vp.width - w - 5, saved?.left ?? defaultLeft));
@@ -211,9 +215,9 @@ export class ManorHudController {
 
   persistLayout() {
     if (!this.winEl || !this.orbEl) return;
+    const prev = loadLayout() || {};
     const wr = this.winEl.getBoundingClientRect();
     const or = this.orbEl.getBoundingClientRect();
-    const prev = loadLayout() || {};
     saveLayout({
       w: wr.width > 120 ? Math.round(wr.width) : prev.w,
       h: wr.height > 120 ? Math.round(wr.height) : prev.h,
@@ -262,8 +266,8 @@ export class ManorHudController {
         const dx = e.clientX - dragOrb.sx;
         const dy = e.clientY - dragOrb.sy;
         if (Math.hypot(dx, dy) > 5) dragOrb.moved = true;
-        this.orbEl.style.left = `${Math.max(6, Math.min(vp.width - 120, dragOrb.left + dx))}px`;
-        this.orbEl.style.top = `${Math.max(6, Math.min(vp.height - 46, dragOrb.top + dy))}px`;
+        this.orbEl.style.left = `${Math.max(6, Math.min(vp.width - 54, dragOrb.left + dx))}px`;
+        this.orbEl.style.top = `${Math.max(6, Math.min(vp.height - 54, dragOrb.top + dy))}px`;
       }
       if (dragWin && dragWin.id === e.pointerId) {
         const wr = this.winEl.getBoundingClientRect();
@@ -317,21 +321,22 @@ export class ManorHudController {
 
     const state = loadManorState();
     const ready = state.plots.filter((p, i) => i < state.unlockedCount && p.herb && p.herb.stage >= p.herb.maxStage).length;
+    const pendingLen = Array.isArray(state.pendingOps) ? state.pendingOps.length : 0;
+    const badgeCount = ready > 0 ? ready : pendingLen;
     if (this.badgeEl) {
-      this.badgeEl.style.display = ready > 0 ? 'inline-flex' : 'none';
-      this.badgeEl.textContent = String(ready);
+      this.badgeEl.style.display = badgeCount > 0 ? 'inline-flex' : 'none';
+      this.badgeEl.textContent = String(badgeCount);
     }
   }
 
   getRenderContext() {
-    const mvu = readLatestMvuData() || { stat_data: {} };
-    const stat = mvu.stat_data || {};
-    const hero = stat.主角 || {};
-    const state = loadManorState();
-    const stones = readSpiritStones(stat);
-    const fortune = checkFarmingFortune(stat);
-    const bonuses = computeManorBonuses(state, stat);
-    return { mvu, stat, hero, state, stones, fortune, bonuses };
+    const projected = projectManorContext();
+    const fortune = checkFarmingFortune(projected.stat);
+    return {
+      ...projected,
+      mvu: projected.rawMvu,
+      fortune,
+    };
   }
 
   render() {
@@ -339,12 +344,87 @@ export class ManorHudController {
     if (!this.shadow) return;
     const ctx = this.getRenderContext();
     this.renderTopBar(ctx);
+    this.renderPendingBar(ctx);
     this.renderLevel1(ctx);
     this.renderLevel2(ctx);
     this.renderPlotModal(ctx);
     this.renderSwapModal(ctx);
     this.renderPetFeedModalView(ctx);
     this.renderLightboxModal();
+  }
+
+  renderTopBar(ctx) {
+    const { stones, frozenMid, bonuses } = ctx;
+    const res = MANOR_RESONANCE[bonuses.manorLv - 1] || MANOR_RESONANCE[0];
+    this.shadow.getElementById('dy-brand-sub').textContent = `玄天界 · ${res.title}`;
+    this.shadow.getElementById('dy-stones').innerHTML = `
+      <span class="st-item" title="已扣除当前预存冻结后的可用极品灵石"><i class="st-dot st-top"></i>极品 <b>${stones.极品灵石}</b></span>
+      <span class="st-item" title="已扣除当前预存冻结后的可用上品灵石"><i class="st-dot st-hi"></i>上品 <b>${stones.上品灵石}</b></span>
+      <span class="st-item" title="已扣除当前预存冻结后的可用中品灵石"><i class="st-dot st-mid"></i>中品 <b>${stones.中品灵石}</b></span>
+      ${frozenMid > 0 ? `<span class="st-frozen">预扣 ${esc(formatStoneCost(frozenMid))}</span>` : ''}
+    `;
+  }
+
+  renderPendingBar(ctx) {
+    const bar = this.shadow.getElementById('dy-pending-bar');
+    if (!bar) return;
+
+    const { pendingOps, autoSyncItems, frozenMid, hasPendingWork } = ctx;
+    bar.classList.toggle('is-visible', hasPendingWork);
+    if (!hasPendingWork) {
+      bar.innerHTML = '';
+      this.uiState.pendingDrawerOpen = false;
+      return;
+    }
+
+    const settings = loadSettings();
+    const showQuickBtn = settings.autoSend !== false;
+
+    const summaryParts = [];
+    if (pendingOps.length > 0) summaryParts.push(`已预存 ${pendingOps.length} 项操作`);
+    if (frozenMid > 0) summaryParts.push(`冻结 ${formatStoneCost(frozenMid)}`);
+    if (autoSyncItems.length > 0) summaryParts.push(autoSyncItems.join(' · '));
+
+    bar.innerHTML = `
+      <div class="pb-head">
+        <div class="pb-info">
+          <span class="pb-dot"></span>
+          <span class="pb-summary">待随下轮正文同步 MVU：<b>${esc(summaryParts.join(' ｜ '))}</b></span>
+        </div>
+        <div class="pb-actions">
+          <button type="button" class="pb-btn" data-toggle-pending-drawer="1">${
+            this.uiState.pendingDrawerOpen ? '收起明细 ▴' : `明细 (${pendingOps.length + autoSyncItems.length}) ▾`
+          }</button>
+          ${
+            showQuickBtn
+              ? `<button type="button" class="pb-btn gold" data-quick-advance="1" title="无需打字，自动发送一条闭关推进消息使预存立即随下一轮正文生效">✦ 闭关推进本轮</button>`
+              : ''
+          }
+          ${
+            pendingOps.length > 0
+              ? `<button type="button" class="pb-btn danger" data-clear-pending="1">清空预存</button>`
+              : ''
+          }
+        </div>
+      </div>
+      <div class="pb-drawer ${this.uiState.pendingDrawerOpen ? 'is-open' : ''}">
+        ${pendingOps
+          .map(
+            (op, idx) => `<div class="pb-item">
+              <span class="pb-item-text">${idx + 1}. ${esc(op.label)}</span>
+              <button type="button" class="pb-btn danger" data-undo-op="${esc(op.id)}">撤销</button>
+            </div>`
+          )
+          .join('')}
+        ${autoSyncItems
+          .map(
+            txt => `<div class="pb-item is-auto">
+              <span class="pb-item-text">✦ [自动差值反哺] ${esc(txt)}（随下一轮正文自动同步至 MVU）</span>
+            </div>`
+          )
+          .join('')}
+      </div>
+    `;
   }
 
   renderPlotModal(ctx) {
@@ -384,19 +464,8 @@ export class ManorHudController {
     `;
   }
 
-  renderTopBar(ctx) {
-    const { hero, stones, bonuses } = ctx;
-    const res = MANOR_RESONANCE[bonuses.manorLv - 1] || MANOR_RESONANCE[0];
-    this.shadow.getElementById('dy-brand-sub').textContent = `玄天界 · ${res.title}`;
-    this.shadow.getElementById('dy-stones').innerHTML = `
-      <span class="st-item"><i class="st-dot st-top"></i>极品 <b>${stones.极品灵石}</b></span>
-      <span class="st-item"><i class="st-dot st-hi"></i>上品 <b>${stones.上品灵石}</b></span>
-      <span class="st-item"><i class="st-dot st-mid"></i>中品 <b>${stones.中品灵石}</b></span>
-    `;
-  }
-
   renderLevel1(ctx) {
-    const { stat, hero, state, stones, fortune, bonuses } = ctx;
+    const { stat, hero, state, stones, fortune, bonuses, craftSync } = ctx;
     const l1 = this.shadow.getElementById('dy-l1');
     const readyCount = state.plots.filter((p, i) => i < state.unlockedCount && p.herb && p.herb.stage >= p.herb.maxStage).length;
     const plantedCount = state.plots.filter((p, i) => i < state.unlockedCount && p.herb).length;
@@ -404,6 +473,9 @@ export class ManorHudController {
     const forge = hero.炼器 || {};
     const petsObj = stat.灵宠 && typeof stat.灵宠 === 'object' ? stat.灵宠 : {};
     const res = MANOR_RESONANCE[bonuses.manorLv - 1] || MANOR_RESONANCE[0];
+
+    const alchTotalRate = craftSync?.alchemy?.targetMvu ?? Math.min(99, Number(alch.成功率 || 0));
+    const forgeTotalRate = craftSync?.forge?.targetMvu ?? Math.min(99, Number(forge.成功率 || 0));
 
     const halls = [
       {
@@ -426,8 +498,8 @@ export class ManorHudController {
         tier: `Lv.${state.buildings.alchemy} ${getBuildingTierInfo('alchemy', state.buildings.alchemy).name}`,
         desc: '玄天界一至八阶突破丹方速选开炉，丹炉与异火槽可自由替换。',
         tags: [
-          { text: `成功率 ${Math.min(99, Number(alch.成功率 || 0) + bonuses.alchemySuccessBonus)}%`, gold: true },
-          { text: `★ 熟练 ${Number(alch.熟练度 || 0)}%`, gold: false },
+          { text: `成功率 ${alchTotalRate}%`, gold: true },
+          { text: `★ ${alch.阶级 || '未入门'} (${Number(alch.熟练度 || 0)}%)`, gold: false },
         ],
       },
       {
@@ -438,8 +510,8 @@ export class ManorHudController {
         tier: `Lv.${state.buildings.forge} ${getBuildingTierInfo('forge', state.buildings.forge).name}`,
         desc: '开炉锻造与器灵温养自动修复法宝损耗，锻台炉火随心装配。',
         tags: [
-          { text: `成功率 ${Math.min(99, Number(forge.成功率 || 0) + bonuses.forgeSuccessBonus)}%`, gold: true },
-          { text: `★ 温养 -${bonuses.forgeRepairPerTurn}/轮`, gold: false },
+          { text: `成功率 ${forgeTotalRate}%`, gold: true },
+          { text: `★ ${forge.阶级 || '未入门'} (-${bonuses.forgeRepairPerTurn}/轮)`, gold: false },
         ],
       },
       {
@@ -460,7 +532,7 @@ export class ManorHudController {
         seal: '礼',
         name: '迎客亭',
         tier: '赠礼结缘 · 总览',
-        desc: '消耗储物袋原物赠礼结缘（三态情绪快回），查看庄园总阶共鸣。',
+        desc: '预存消耗储物袋原物赠礼结缘（三态情绪快回），查看庄园总阶共鸣。',
         tags: [
           { text: `道侣 ${Object.keys(stat.道侣 || {}).length} 位`, gold: false },
           { text: '★ 结缘录', gold: true },
@@ -513,7 +585,7 @@ export class ManorHudController {
             : `<div class="hero-bg-fallback">${esc(heroName.slice(0, 1))}</div>`
         }
         <div class="hero-grad"></div>
-        <div class="hero-top-badge">✦ ${fortune.hasFortune ? (fortune.suppressed ? `气运受压·${esc(fortune.suppressedText)}` : '真·种田流 · 生效中') : '玄天仙庄 · 预览'}</div>
+        <div class="hero-top-badge">✦ ${fortune.hasFortune ? (fortune.suppressed ? `气运受压·${esc(fortune.suppressedText)}` : '真·种田流 · 双向同步中') : '玄天仙庄 · 预览'}</div>
         <div class="hero-vertical-name">${esc(heroName)}</div>
 
         <div class="hero-card">
@@ -540,11 +612,11 @@ export class ManorHudController {
 
           <div class="hero-stats">
             <div class="hero-stat"><i>✦</i> 灵田 ${state.unlockedCount}/9</div>
-            <div class="hero-stat"><i>✦</i> 炼丹 +${bonuses.alchemySuccessBonus}%</div>
-            <div class="hero-stat"><i>✦</i> 炼器 +${bonuses.forgeSuccessBonus}%</div>
+            <div class="hero-stat"><i>✦</i> 炼丹 ${alchTotalRate}% (+${bonuses.alchemySuccessBonus}%)</div>
+            <div class="hero-stat"><i>✦</i> 炼器 ${forgeTotalRate}% (+${bonuses.forgeSuccessBonus}%)</div>
             <div class="hero-stat"><i>✦</i> 灵宠 ${bonuses.activePets.length}/${bonuses.maxPetSlots}</div>
             <div class="hero-stat"><i>✦</i> 生长 +${bonuses.fieldGrowthPct}%</div>
-            <div class="hero-stat"><i>✦</i> 灵石 ${stones.totalMid}中</div>
+            <div class="hero-stat"><i>✦</i> 可用 ${stones.totalMid}中</div>
           </div>
 
           <div class="hero-foot">
@@ -621,7 +693,7 @@ export class ManorHudController {
   }
 
   buildHallGauges(hallId, ctx) {
-    const { hero, state, bonuses } = ctx;
+    const { hero, state, bonuses, craftSync } = ctx;
     if (hallId === 'field') {
       const readyCount = state.plots.filter((p, i) => i < state.unlockedCount && p.herb && p.herb.stage >= p.herb.maxStage).length;
       return [
@@ -633,19 +705,19 @@ export class ManorHudController {
     }
     if (hallId === 'alchemy') {
       const alch = hero.炼丹 || {};
-      const totalRate = Math.min(99, Number(alch.成功率 || 0) + bonuses.alchemySuccessBonus);
+      const totalRate = craftSync?.alchemy?.targetMvu ?? Math.min(99, Number(alch.成功率 || 0));
       return [
-        { label: '综合炼丹成功率', valText: `${totalRate}%`, pct: totalRate, gold: true },
-        { label: '丹道熟练度', valText: `${Number(alch.熟练度 || 0)}%`, pct: Number(alch.熟练度 || 0) },
+        { label: 'MVU 同步炼丹成功率', valText: `${totalRate}%`, pct: totalRate, gold: true },
+        { label: `丹道品阶 (${alch.阶级 || '未入门'})`, valText: `${Number(alch.熟练度 || 0)}/100`, pct: Number(alch.熟练度 || 0) },
         { label: '丹纹极品率加成', valText: `+${bonuses.alchemyQualityPct}%`, pct: Math.min(100, 12 + bonuses.alchemyQualityPct) },
       ];
     }
     if (hallId === 'forge') {
       const forge = hero.炼器 || {};
-      const totalRate = Math.min(99, Number(forge.成功率 || 0) + bonuses.forgeSuccessBonus);
+      const totalRate = craftSync?.forge?.targetMvu ?? Math.min(99, Number(forge.成功率 || 0));
       return [
-        { label: '综合炼器成功率', valText: `${totalRate}%`, pct: totalRate, gold: true },
-        { label: '器道熟练度', valText: `${Number(forge.熟练度 || 0)}%`, pct: Number(forge.熟练度 || 0) },
+        { label: 'MVU 同步炼器成功率', valText: `${totalRate}%`, pct: totalRate, gold: true },
+        { label: `器道品阶 (${forge.阶级 || '未入门'})`, valText: `${Number(forge.熟练度 || 0)}/100`, pct: Number(forge.熟练度 || 0) },
         { label: '每轮器灵温养修复', valText: `-${bonuses.forgeRepairPerTurn}%/轮`, pct: Math.min(100, bonuses.forgeRepairPerTurn * 10) },
       ];
     }
@@ -674,7 +746,7 @@ export class ManorHudController {
         <div class="modal-head">
           <div>
             <div class="sec-title">更换「${esc(slotDef?.slotName || '设施')}」</div>
-            <div class="sec-sub">仅列出器物栏与储物袋中确属此类设施的物品，效果按原物描述生效。</div>
+            <div class="sec-sub">仅列出器物栏与储物袋中确属此类设施的可用物品，装入后加成差值随下一轮正文同步进 MVU。</div>
           </div>
           <button type="button" class="t-btn sq" data-close-swap="1">×</button>
         </div>
@@ -692,9 +764,9 @@ export class ManorHudController {
                           <span class="hc-tag">${esc(it.sourceLabel)}</span>
                           ${it.levelText ? `<span class="hc-tag">${esc(it.levelText)}</span>` : ''}
                         </div>
-                        <div class="sec-sub" style="margin-top:4px;">${esc(it.desc)}</div>
+                        <div class="sec-sub" style="margin-top:4px;">${esc(stripItemTag(it.desc))}</div>
                       </div>
-                      <button type="button" class="pill-btn gold" data-equip-swap-idx="${idx}">装入</button>
+                      <button type="button" class="pill-btn gold" data-equip-swap-idx="${idx}">预存装入</button>
                     </div>`
                   )
                   .join('')
@@ -728,8 +800,6 @@ export class ManorHudController {
         this.uiState.customPillName = t.value;
       } else if (t.id === 'dy-forge-name') {
         this.uiState.forgeTargetName = t.value;
-      } else if (t.id === 'dy-forge-mats') {
-        this.uiState.forgeMaterials = t.value;
       } else if (t.id === 'dy-gift-qty') {
         this.uiState.giftQty = Math.max(1, Number(t.value) || 1);
         this.uiState.giftDraftDirty = false;
@@ -746,8 +816,6 @@ export class ManorHudController {
         this.uiState.giftQty = 1;
         this.uiState.giftDraftDirty = false;
         this.renderLevel2(this.getRenderContext());
-      } else if (e.target.id === 'dy-alchemy-auto-deduct') {
-        this.uiState.alchemyAutoDeduct = Boolean(e.target.checked);
       }
     });
 
@@ -773,13 +841,50 @@ export class ManorHudController {
         return;
       }
 
-      const el = e.target.closest('[data-open-hall],[data-close-l2],[data-switch-hall],[data-switch-subtab],[data-jump-hall],[data-open-plot-modal],[data-close-plot-modal],[data-unlock-plot],[data-upg-plot-sp],[data-plant-item],[data-harvest-plot],[data-harvest-all],[data-accel-plot],[data-uproot-plot],[data-upg-building],[data-upg-fac],[data-unequip-fac],[data-swap-fac],[data-close-swap],[data-equip-swap-idx],[data-select-recipe],[data-toggle-alch-mat],[data-start-alchemy],[data-start-custom-alchemy],[data-toggle-forge-mat],[data-start-forge],[data-temper-artifact],[data-toggle-pet],[data-feed-pet],[data-close-feed-modal],[data-confirm-feed-pet],[data-open-lightbox],[data-close-lightbox],[data-edit-portrait],[data-pick-rec],[data-gift-mood],[data-gift-next-phrase],[data-confirm-gift]');
+      const el = e.target.closest(
+        '[data-toggle-pending-drawer],[data-undo-op],[data-clear-pending],[data-quick-advance],[data-open-hall],[data-close-l2],[data-switch-hall],[data-switch-subtab],[data-jump-hall],[data-open-plot-modal],[data-close-plot-modal],[data-unlock-plot],[data-upg-plot-sp],[data-plant-item],[data-harvest-plot],[data-harvest-all],[data-accel-plot],[data-uproot-plot],[data-upg-building],[data-upg-fac],[data-unequip-fac],[data-swap-fac],[data-close-swap],[data-equip-swap-idx],[data-select-recipe],[data-toggle-alch-mat],[data-start-alchemy],[data-start-custom-alchemy],[data-toggle-forge-mat],[data-start-forge],[data-temper-artifact],[data-toggle-pet],[data-feed-pet],[data-close-feed-modal],[data-confirm-feed-pet],[data-open-lightbox],[data-close-lightbox],[data-edit-portrait],[data-pick-rec],[data-gift-mood],[data-gift-next-phrase],[data-confirm-gift]'
+      );
       if (!el) return;
 
-      const settings = loadSettings();
       const ctx = this.getRenderContext();
 
-      // 导航
+      /* ===== 预存待办栏控制 ===== */
+      if (el.dataset.togglePendingDrawer) {
+        this.uiState.pendingDrawerOpen = !this.uiState.pendingDrawerOpen;
+        this.renderPendingBar(ctx);
+        return;
+      }
+      if (el.dataset.undoOp) {
+        const res = removePendingOp(el.dataset.undoOp);
+        if (res.removed) {
+          const extra = res.pruned.length ? `（联动撤回依赖项：${res.pruned.join('、')}）` : '';
+          showToast(`已撤销该条预存操作${extra}`, 'info');
+          this.render();
+        }
+        return;
+      }
+      if (el.dataset.clearPending) {
+        const res = clearAllPendingOps();
+        if (res.cleared > 0) {
+          showToast(`已清空全部 ${res.cleared} 项预存，冻结灵石与材料已恢复`, 'info');
+          this.render();
+        }
+        return;
+      }
+      if (el.dataset.quickAdvance) {
+        capturePreTurnBaseline();
+        syncItemTaggingPrompt();
+        const summary = summarizePendingForQuickAdvance(ctx);
+        const sent = await triggerQuickTurnAdvance(summary);
+        if (sent) {
+          showToast('已发起闭关推进，本轮预存将随正文生成自动同步至 MVU！', 'success');
+        } else {
+          showToast('未检测到酒馆发送框，请在酒馆对话中任意发送一条消息即可同步', 'warning');
+        }
+        return;
+      }
+
+      /* ===== 导航 ===== */
       if (el.dataset.openHall) {
         this.uiState.selectedCard = el.dataset.openHall;
         this.uiState.activeHall = el.dataset.openHall;
@@ -810,7 +915,7 @@ export class ManorHudController {
         return;
       }
 
-      // 灵药园弹窗操作
+      /* ===== 灵药园预存操作 ===== */
       if (el.dataset.openPlotModal !== undefined) {
         this.uiState.plotModalId = Number(el.dataset.openPlotModal) || 0;
         this.uiState.seedSearch = '';
@@ -824,221 +929,178 @@ export class ManorHudController {
       }
       if (el.dataset.unlockPlot !== undefined) {
         const idx = Number(el.dataset.unlockPlot);
-        const st = loadManorState();
-        if (idx !== st.unlockedCount || st.unlockedCount >= 9) return;
+        const plot = ctx.state.plots[idx];
+        if (!plot || idx !== ctx.state.unlockedCount || ctx.state.unlockedCount >= 9) return;
         const rawCost = PLOT_UNLOCK_COSTS[idx] || 10000;
-        const cost = Math.max(1, Math.round(rawCost * (1 - (ctx.bonuses.root.bonuses.unlockDiscountPct || 0) / 100)));
-        const paid = await spendSpiritStones(cost);
-        if (!paid.ok) { showToast(paid.reason, 'warning'); return; }
-        st.unlockedCount++;
-        saveManorState(st);
-        showToast(`成功开垦 ${st.plots[idx].name}灵田！`, 'success');
+        const costMid = Math.max(1, Math.round(rawCost * (1 - (ctx.bonuses.root.bonuses.unlockDiscountPct || 0) / 100)));
+        const q = enqueuePendingOp({
+          type: 'unlock_plot',
+          label: `开垦${plot.name}灵田（-${formatStoneCost(costMid)}）`,
+          payload: { plotIdx: idx, costMid },
+        });
+        if (!q.ok) { showToast(q.reason, 'warning'); return; }
+        showToast(`已预存开垦 ${plot.name}灵田（下一轮随正文扣灵石落库，可随时撤销）`, 'success');
         this.render();
         return;
       }
       if (el.dataset.upgPlotSp !== undefined) {
         const idx = Number(el.dataset.upgPlotSp);
-        const st = loadManorState();
-        const plot = st.plots[idx];
+        const plot = ctx.state.plots[idx];
         const nextSp = PLOT_SPIRIT_LEVELS[plot?.spiritLv || 1];
-        if (!nextSp) return;
-        const cost = Math.max(1, Math.round(nextSp.cost * (1 - (ctx.bonuses.root.bonuses.spiritCostDiscountPct || 0) / 100)));
-        const paid = await spendSpiritStones(cost);
-        if (!paid.ok) { showToast(paid.reason, 'warning'); return; }
-        plot.spiritLv = nextSp.lv;
-        saveManorState(st);
-        showToast(`${plot.name}灵田灵力已提纯至「${nextSp.name}」！`, 'success');
+        if (!plot || !nextSp) return;
+        const costMid = Math.max(1, Math.round(nextSp.cost * (1 - (ctx.bonuses.root.bonuses.spiritCostDiscountPct || 0) / 100)));
+        const q = enqueuePendingOp({
+          type: 'upgrade_plot_spirit',
+          label: `提纯${plot.name}灵田灵力至「${nextSp.name}」（-${formatStoneCost(costMid)}）`,
+          payload: { plotIdx: idx, nextLv: nextSp.lv, nextName: nextSp.name, costMid },
+        });
+        if (!q.ok) { showToast(q.reason, 'warning'); return; }
+        showToast(`已预存提纯 ${plot.name}灵田至「${nextSp.name}」！`, 'success');
         this.render();
         return;
       }
       if (el.dataset.plantItem) {
         const itemName = el.dataset.plantItem;
         const plotIdx = Number(el.dataset.plantPlot);
-        const st = loadManorState();
-        if (plotIdx >= st.unlockedCount || st.plots[plotIdx].herb) return;
-        let itemDesc = '';
-        const res = await mutateMvuData(sd => {
-          const bag = sd.主角?.储物袋;
-          if (!bag?.[itemName] || Number(bag[itemName].数量 || 0) < 1) return false;
-          itemDesc = String(bag[itemName].描述 || '');
-          bag[itemName].数量 = Number(bag[itemName].数量) - 1;
-          if (bag[itemName].数量 <= 0) delete bag[itemName];
-          return true;
-        });
-        if (!res.ok) { showToast('储物袋原物不足，无法播种', 'warning'); return; }
+        const plot = ctx.state.plots[plotIdx];
+        const bagItem = ctx.stat?.主角?.储物袋?.[itemName];
+        if (!plot || !bagItem) { showToast('可用原物不足，无法播种', 'warning'); return; }
+        const itemDesc = String(bagItem.描述 || '');
         const hTier = detectHerbTier(itemName, itemDesc);
-        st.plots[plotIdx].herb = {
-          name: itemName,
-          desc: itemDesc,
-          tier: hTier,
-          stage: 0,
-          maxStage: getHerbMaxStage(hTier),
-          mutated: false,
-        };
-        saveManorState(st);
+        const maxStage = getHerbMaxStage(hTier);
+        const q = enqueuePendingOp({
+          type: 'plant_herb',
+          label: `在${plot.name}灵田播种「${itemName}」（消耗×1）`,
+          payload: { plotIdx, itemName, itemDesc, herbTier: hTier, maxStage },
+        });
+        if (!q.ok) { showToast(q.reason, 'warning'); return; }
         this.uiState.plotModalId = null;
-        showToast(`已消耗「${itemName}」×1 播入${st.plots[plotIdx].name}灵田（${formatTierLabel(hTier)}，${getHerbMaxStage(hTier)}轮成熟）`, 'success');
+        showToast(`已预存播种「${itemName}」×1 入${plot.name}灵田（随下轮正文同步）`, 'success');
         this.render();
         return;
       }
       if (el.dataset.accelPlot !== undefined) {
         const idx = Number(el.dataset.accelPlot);
-        const st = loadManorState();
-        const plot = st.plots[idx];
+        const plot = ctx.state.plots[idx];
         const herb = plot?.herb;
         if (!herb || herb.stage >= herb.maxStage) return;
         const hTier = herb.tier || detectHerbTier(herb.name, herb.desc);
         const rawCost = getHerbAccelerateCost(hTier);
-        const cost = Math.max(1, Math.round(rawCost * (1 - (ctx.bonuses.fieldAccelDiscountPct || 0) / 100)));
-        const paid = await spendSpiritStones(cost);
-        if (!paid.ok) { showToast(paid.reason, 'warning'); return; }
+        const costMid = Math.max(1, Math.round(rawCost * (1 - (ctx.bonuses.fieldAccelDiscountPct || 0) / 100)));
         const sp = PLOT_SPIRIT_LEVELS[(plot.spiritLv || 1) - 1] || PLOT_SPIRIT_LEVELS[0];
-        herb.stage = Math.min(herb.maxStage, Number((herb.stage + 1).toFixed(2)));
-        if (herb.stage >= herb.maxStage && !herb.mutated && Math.random() * 100 < sp.mutateBonus + ctx.bonuses.fieldMutatePct) {
-          herb.mutated = true;
-        }
-        saveManorState(st);
-        showToast(
-          herb.stage >= herb.maxStage
-            ? `催熟成功！「${herb.name}」已成熟可采收！`
-            : `已耗 ${formatStoneCost(cost)} 催熟「${herb.name}」1 轮（${herb.stage}/${herb.maxStage}）`,
-          'success'
-        );
+        const mutatedOnMature = !herb.mutated && Math.random() * 100 < sp.mutateBonus + ctx.bonuses.fieldMutatePct;
+        const q = enqueuePendingOp({
+          type: 'accel_plot',
+          label: `催熟${plot.name}灵田「${herb.name}」1轮（-${formatStoneCost(costMid)}）`,
+          payload: { plotIdx: idx, herbName: herb.name, costMid, mutatedOnMature },
+        });
+        if (!q.ok) { showToast(q.reason, 'warning'); return; }
+        showToast(`已预存灵石催熟「${herb.name}」1轮！`, 'success');
         this.render();
         return;
       }
-      if (el.dataset.harvestAll) {
-        const st = loadManorState();
-        const readyPlots = st.plots.filter((p, i) => i < st.unlockedCount && p.herb && p.herb.stage >= p.herb.maxStage);
-        if (!readyPlots.length) return;
-        const gains = [];
-        let gfGain = null;
-        const res = await mutateMvuData(sd => {
-          if (!sd.主角) sd.主角 = {};
-          if (!sd.主角.储物袋) sd.主角.储物袋 = {};
-          for (const p of readyPlots) {
-            const herb = p.herb;
-            const sp = PLOT_SPIRIT_LEVELS[(p.spiritLv || 1) - 1] || PLOT_SPIRIT_LEVELS[0];
-            const totalChance = (ctx.bonuses.fieldYieldBonusPct || 0) + (sp.yieldBonus || 0);
-            const guaranteed = Math.floor(totalChance / 100);
-            const remChance = totalChance % 100;
-            const extraYield = guaranteed + (Math.random() * 100 < remChance ? 1 : 0);
-            const yieldQty = 2 + extraYield;
-            const outName = herb.mutated ? `极品·${herb.name}` : herb.name;
-            const cleanDesc = stripItemTag(herb.desc || '');
-            const outDesc = herb.mutated
-              ? `${cleanDesc || herb.name}（玄天仙庄灵田变异极品，药力远胜寻常）`
-              : herb.desc || '玄天仙庄灵田悉心培育而成的成熟灵植';
-            const prev = sd.主角.储物袋[outName];
-            sd.主角.储物袋[outName] = { 描述: prev?.描述 || outDesc, 数量: Number(prev?.数量 || 0) + yieldQty };
-            gains.push(`${outName}×${yieldQty}`);
-          }
-          gfGain = applyGongfaProficiencyGain(sd, 'field', Math.min(3, readyPlots.length));
-          return true;
+      if (el.dataset.harvestAll || el.dataset.harvestPlot !== undefined) {
+        const targetPlots = el.dataset.harvestAll
+          ? ctx.state.plots.filter((p, i) => i < ctx.state.unlockedCount && p.herb && p.herb.stage >= p.herb.maxStage)
+          : [ctx.state.plots[Number(el.dataset.harvestPlot)]].filter(p => p?.herb && p.herb.stage >= p.herb.maxStage);
+
+        if (!targetPlots.length) return;
+        const harvestList = targetPlots.map(p => {
+          const herb = p.herb;
+          const sp = PLOT_SPIRIT_LEVELS[(p.spiritLv || 1) - 1] || PLOT_SPIRIT_LEVELS[0];
+          const totalChance = (ctx.bonuses.fieldYieldBonusPct || 0) + (sp.yieldBonus || 0);
+          const guaranteed = Math.floor(totalChance / 100);
+          const remChance = totalChance % 100;
+          const extraYield = guaranteed + (Math.random() * 100 < remChance ? 1 : 0);
+          const yieldQty = 2 + extraYield;
+          const outName = herb.mutated ? `极品·${herb.name}` : herb.name;
+          const cleanDesc = stripItemTag(herb.desc || '');
+          const outDesc = herb.mutated
+            ? `${cleanDesc || herb.name}（玄天仙庄灵田变异极品，药力远胜寻常）`
+            : herb.desc || '玄天仙庄灵田悉心培育而成的成熟灵植';
+          return { plotIdx: p.id, plotName: p.name, herbName: herb.name, outName, outDesc, yieldQty, mutated: Boolean(herb.mutated) };
         });
-        if (!res.ok) { showToast(res.reason || '一键采收写入储物袋失败', 'warning'); return; }
-        let total = 0;
-        for (const p of readyPlots) {
-          st.plots[p.id].herb = null;
-          total += 2;
-        }
-        st.totalHarvested = (st.totalHarvested || 0) + total;
-        saveManorState(st);
-        this.uiState.plotModalId = null;
-        const gfMsg = gfGain ? (gfGain.bottleneck ? `；「${gfGain.name}」已臻瓶颈(99%)待突破` : `；「${gfGain.name}」熟练+${gfGain.gained}`) : '';
-        showToast(`一键采收成功！共入袋：${gains.join('、')}${gfMsg}`, 'success');
-        this.render();
-        return;
-      }
-      if (el.dataset.harvestPlot !== undefined) {
-        const idx = Number(el.dataset.harvestPlot);
-        const st = loadManorState();
-        const plot = st.plots[idx];
-        const herb = plot?.herb;
-        if (!herb || herb.stage < herb.maxStage) return;
-        const sp = PLOT_SPIRIT_LEVELS[(plot.spiritLv || 1) - 1] || PLOT_SPIRIT_LEVELS[0];
-        const totalChance = (ctx.bonuses.fieldYieldBonusPct || 0) + (sp.yieldBonus || 0);
-        const guaranteed = Math.floor(totalChance / 100);
-        const remChance = totalChance % 100;
-        const extraYield = guaranteed + (Math.random() * 100 < remChance ? 1 : 0);
-        const yieldQty = 2 + extraYield;
-        const outName = herb.mutated ? `极品·${herb.name}` : herb.name;
-        const cleanDesc = stripItemTag(herb.desc || '');
-        const outDesc = herb.mutated
-          ? `${cleanDesc || herb.name}（玄天仙庄灵田变异极品，药力远胜寻常）`
-          : herb.desc || '玄天仙庄灵田悉心培育而成的成熟灵植';
-        let gfGain = null;
-        const res = await mutateMvuData(sd => {
-          if (!sd.主角) sd.主角 = {};
-          if (!sd.主角.储物袋) sd.主角.储物袋 = {};
-          const prev = sd.主角.储物袋[outName];
-          sd.主角.储物袋[outName] = { 描述: prev?.描述 || outDesc, 数量: Number(prev?.数量 || 0) + yieldQty };
-          gfGain = applyGongfaProficiencyGain(sd, 'field', 1);
-          return true;
+
+        const gainText = harvestList.map(h => `${h.outName}×${h.yieldQty}`).join('、');
+        const q = enqueuePendingOp({
+          type: 'harvest_plots',
+          label: `采收成熟灵植入袋：${gainText}`,
+          payload: { harvestList },
         });
-        if (!res.ok) { showToast(res.reason || '采收写入储物袋失败', 'warning'); return; }
-        st.plots[idx].herb = null;
-        st.totalHarvested = (st.totalHarvested || 0) + yieldQty;
-        saveManorState(st);
+        if (!q.ok) { showToast(q.reason, 'warning'); return; }
         this.uiState.plotModalId = null;
-        const gfMsg = gfGain ? (gfGain.bottleneck ? `；「${gfGain.name}」已臻瓶颈(99%)` : `；「${gfGain.name}」熟练+${gfGain.gained}`) : '';
-        showToast(`采收成功！获得「${outName}」×${yieldQty} 已入储物袋${gfMsg}`, 'success');
+        showToast(`已预存采收：${gainText}（本轮即可直接用于播种或炼丹，下一轮随正文正式入袋）`, 'success');
         this.render();
         return;
       }
       if (el.dataset.uprootPlot !== undefined) {
         const idx = Number(el.dataset.uprootPlot);
-        const st = loadManorState();
-        st.plots[idx].herb = null;
-        saveManorState(st);
+        const plot = ctx.state.plots[idx];
+        if (!plot?.herb) return;
+        const q = enqueuePendingOp({
+          type: 'uproot_plot',
+          label: `铲除清理${plot.name}灵田（「${plot.herb.name}」）`,
+          payload: { plotIdx: idx, herbName: plot.herb.name },
+        });
+        if (!q.ok) { showToast(q.reason, 'warning'); return; }
         this.uiState.plotModalId = null;
-        showToast('已清理该块灵田', 'info');
+        showToast(`已预存清理${plot.name}灵田`, 'info');
         this.render();
         return;
       }
 
-      // 殿宇建筑升阶
+      /* ===== 殿宇建筑与内部设施预存升级/替换 ===== */
       if (el.dataset.upgBuilding) {
         const hallId = el.dataset.upgBuilding;
-        const st = loadManorState();
-        const curLv = st.buildings[hallId] || 1;
+        const curLv = ctx.state.buildings[hallId] || 1;
         const nextT = getNextBuildingTierInfo(hallId, curLv);
         if (!nextT) return;
-        const paid = await spendSpiritStones(nextT.cost);
-        if (!paid.ok) { showToast(paid.reason, 'warning'); return; }
-        st.buildings[hallId] = curLv + 1;
-        saveManorState(st);
-        showToast(`殿宇成功晋升为「Lv.${curLv + 1} ${nextT.name}」！`, 'success');
+        const hallTitle = HALL_CN_NAMES[hallId] || '殿宇';
+        const q = enqueuePendingOp({
+          type: 'upgrade_building',
+          label: `晋升${hallTitle}至「Lv.${curLv + 1} ${nextT.name}」（-${formatStoneCost(nextT.cost)}）`,
+          payload: { hallId, nextLv: curLv + 1, nextName: nextT.name, costMid: nextT.cost },
+        });
+        if (!q.ok) { showToast(q.reason, 'warning'); return; }
+        showToast(`已预存晋升「Lv.${curLv + 1} ${nextT.name}」，加成差值将随下一轮正文同步进 MVU！`, 'success');
         this.render();
         return;
       }
 
-      // 设施 1~9 阶升级 & 替换器物
       if (el.dataset.upgFac) {
         const [hallId, slotId] = el.dataset.upgFac.split(':');
-        const st = loadManorState();
-        const fac = st.facilities?.[hallId]?.[slotId];
+        const fac = ctx.state.facilities?.[hallId]?.[slotId];
         if (!fac || fac.equipped || fac.tier >= 9) return;
         const nextTier = fac.tier + 1;
-        const paid = await spendSpiritStones(getFacilityUpgradeCost(nextTier));
-        if (!paid.ok) { showToast(paid.reason, 'warning'); return; }
-        fac.tier = nextTier;
-        saveManorState(st);
-        showToast(`设施已升阶至「${formatTierLabel(nextTier)}」！`, 'success');
+        const costMid = getFacilityUpgradeCost(nextTier);
+        const slotDef = (HALL_FACILITY_SLOTS[hallId] || []).find(s => s.id === slotId);
+        const q = enqueuePendingOp({
+          type: 'upgrade_facility',
+          label: `精炼${HALL_CN_NAMES[hallId] || ''}「${slotDef?.slotName || slotId}」至${formatTierLabel(nextTier)}（-${formatStoneCost(costMid)}）`,
+          payload: { hallId, slotId, slotName: slotDef?.slotName || slotId, nextTier, costMid },
+        });
+        if (!q.ok) { showToast(q.reason, 'warning'); return; }
+        showToast(`已预存升阶「${slotDef?.slotName || '设施'}」至${formatTierLabel(nextTier)}！`, 'success');
         this.render();
         return;
       }
+
       if (el.dataset.unequipFac) {
         const [hallId, slotId] = el.dataset.unequipFac.split(':');
-        const st = loadManorState();
-        if (st.facilities?.[hallId]?.[slotId]) {
-          st.facilities[hallId][slotId].equipped = null;
-          saveManorState(st);
-          showToast('已卸下原物，恢复预置设施', 'info');
-          this.render();
-        }
+        const fac = ctx.state.facilities?.[hallId]?.[slotId];
+        if (!fac?.equipped) return;
+        const prevName = fac.equipped.name;
+        const q = enqueuePendingOp({
+          type: 'unequip_facility',
+          label: `卸下${HALL_CN_NAMES[hallId] || ''}槽位原物「${prevName}」`,
+          payload: { hallId, slotId, prevName },
+        });
+        if (!q.ok) { showToast(q.reason, 'warning'); return; }
+        showToast(`已预存卸下「${prevName}」，加成差值将在下一轮同步校准`, 'info');
+        this.render();
         return;
       }
+
       if (el.dataset.swapFac) {
         const [hallId, slotId] = el.dataset.swapFac.split(':');
         this.uiState.swapContext = { hallId, slotId };
@@ -1054,24 +1116,32 @@ export class ManorHudController {
         const item = this._lastSwapItems?.[Number(el.dataset.equipSwapIdx)];
         const sc = this.uiState.swapContext;
         if (item && sc) {
-          const st = loadManorState();
-          st.facilities[sc.hallId][sc.slotId].equipped = {
-            name: item.name,
-            source: item.source,
-            tier: item.tier,
-            levelText: item.levelText,
-            typeText: item.typeText,
-            desc: item.desc,
-          };
-          saveManorState(st);
+          const slotDef = (HALL_FACILITY_SLOTS[sc.hallId] || []).find(s => s.id === sc.slotId);
+          const q = enqueuePendingOp({
+            type: 'equip_facility',
+            label: `将「${item.name}（${formatTierLabel(item.tier)}）」装入${slotDef?.slotName || '设施槽'}`,
+            payload: {
+              hallId: sc.hallId,
+              slotId: sc.slotId,
+              item: {
+                name: item.name,
+                source: item.source,
+                tier: item.tier,
+                levelText: item.levelText,
+                typeText: item.typeText,
+                desc: item.desc,
+              },
+            },
+          });
+          if (!q.ok) { showToast(q.reason, 'warning'); return; }
           this.uiState.swapContext = null;
-          showToast(`已将「${item.name}（${formatTierLabel(item.tier)}）」装入殿内！`, 'success');
+          showToast(`已预存装入「${item.name}」，加成差值将随下一轮正文同步进 MVU！`, 'success');
           this.render();
         }
         return;
       }
 
-      // 殿宇大图灯箱
+      /* ===== 灯箱 ===== */
       if (el.dataset.openLightbox) {
         const [hallId, lvStr] = el.dataset.openLightbox.split(':');
         this.uiState.lightbox = { hallId, lv: Number(lvStr) || 1 };
@@ -1084,7 +1154,7 @@ export class ManorHudController {
         return;
       }
 
-      // 炼丹房（严格检测并强制扣除储物袋实物）
+      /* ===== 炼丹房预存开炉 ===== */
       if (el.dataset.selectRecipe) {
         this.uiState.selectedRecipeId = el.dataset.selectRecipe;
         this.render();
@@ -1103,53 +1173,62 @@ export class ManorHudController {
       if (el.dataset.startAlchemy) {
         const recipe = BREAKTHROUGH_RECIPES.find(r => r.id === el.dataset.startAlchemy);
         if (!recipe) return;
-        const deductedNames = [];
-        let missingMain = '';
-        const deductRes = await mutateMvuData(sd => {
-          const bag = sd.主角?.储物袋 || {};
-          const findKey = mName => {
-            if (bag[mName]?.数量 > 0) return mName;
-            for (const [k, v] of Object.entries(bag)) {
-              if (Number(v?.数量 || 0) > 0 && (k.includes(mName) || mName.includes(k))) return k;
-            }
-            return '';
-          };
-          const mainKeys = [];
-          for (const m of recipe.mainMats) {
-            const k = findKey(m);
-            if (!k) { missingMain = m; return false; }
-            mainKeys.push(k);
+        const bag = ctx.stat?.主角?.储物袋 || {};
+        const findKey = mName => {
+          if (bag[mName]?.数量 > 0) return mName;
+          for (const [k, v] of Object.entries(bag)) {
+            if (Number(v?.数量 || 0) > 0 && (k.includes(mName) || mName.includes(k))) return k;
           }
-          const auxKeys = [];
-          for (const a of recipe.auxMats) {
-            const k = findKey(a);
-            if (k) auxKeys.push(k);
+          return '';
+        };
+        const matsUsed = [];
+        for (const m of recipe.mainMats) {
+          const k = findKey(m);
+          if (!k) {
+            showToast(`可用库存缺少核心主药「${m}」，禁止凭空开炉`, 'warning');
+            return;
           }
-          for (const k of [...mainKeys, ...auxKeys]) {
-            if (bag[k]?.数量 > 0) {
-              bag[k].数量 = Number(bag[k].数量) - 1;
-              if (bag[k].数量 <= 0) delete bag[k];
-              deductedNames.push(k);
-            }
-          }
-          applyGongfaProficiencyGain(sd, 'alchemy', 1.2);
-          return true;
-        });
-        if (!deductRes.ok) {
-          showToast(missingMain ? `储物袋缺少核心主药「${missingMain}」，禁止凭空开炉` : '储物袋药材不足，无法开炉', 'warning');
-          return;
+          matsUsed.push(k);
         }
+        for (const a of recipe.auxMats) {
+          const k = findKey(a);
+          if (k && !matsUsed.includes(k)) matsUsed.push(k);
+        }
+
         const fac = ctx.state.facilities.alchemy;
-        const cauldron = fac.cauldron.equipped ? `${fac.cauldron.equipped.name}（${stripItemTag(fac.cauldron.equipped.desc)}）` : `${formatTierLabel(fac.cauldron.tier)}青铜丹炉`;
-        const fire = fac.fire.equipped ? `${fac.fire.equipped.name}（${stripItemTag(fac.fire.equipped.desc)}）` : `${formatTierLabel(fac.fire.tier)}丹火`;
-        const totalRate = Math.min(99, Number(ctx.hero.炼丹?.成功率 || 0) + ctx.bonuses.alchemySuccessBonus);
+        const cauldronDesc = fac.cauldron.equipped
+          ? `${fac.cauldron.equipped.name}（${stripItemTag(fac.cauldron.equipped.desc)}）`
+          : `${formatTierLabel(fac.cauldron.tier)}青铜丹炉`;
+        const fireDesc = fac.fire.equipped
+          ? `${fac.fire.equipped.name}（${stripItemTag(fac.fire.equipped.desc)}）`
+          : `${formatTierLabel(fac.fire.tier)}丹火`;
+        const successRate = ctx.craftSync.alchemy.targetMvu;
         const gfAlch = ctx.bonuses.gongfa?.active?.alchemy;
-        const gfText = gfAlch ? `并运转${gfAlch.grade.label}丹诀《${gfAlch.name}》（${gfAlch.mastery.stageLabel}）` : '';
-        const perkText = ctx.bonuses.alchemyDoublePillChance > 0 ? `（一炉双丹几率约 ${ctx.bonuses.alchemyDoublePillChance}%）` : '';
-        const alchTierName = getBuildingTierInfo('alchemy', ctx.state.buildings.alchemy).name;
-        const prompt = `我在玄天仙庄「${alchTierName}」静心凝神，催动【${cauldron}】与【${fire}】${gfText}，结合自身「${ctx.bonuses.root.rawText}」亲和与丹房阵法（综合炼丹成功率约 ${totalRate}%，丹纹极品率 +${ctx.bonuses.alchemyQualityPct}%）${perkText}，按《道渊》丹方投入实有药材【${deductedNames.join('、')}】各1份（已从储物袋扣除），正式开炉炼制${formatTierLabel(recipe.tier)}突破丹药「${recipe.name}」（用于${recipe.realm}）。`;
-        fillOrSendTavernPrompt(prompt, settings.autoSend);
-        showToast(`已扣除「${deductedNames.join('、')}」，开炉炼丹指令已${settings.autoSend ? '发送' : '填入输入框'}！`, 'success');
+        const hallTierName = getBuildingTierInfo('alchemy', ctx.state.buildings.alchemy).name;
+
+        const q = enqueuePendingOp({
+          type: 'alchemy_brew',
+          label: `开炉炼制${formatTierLabel(recipe.tier)}「${recipe.name}」（耗材：${matsUsed.join('、')}）`,
+          payload: {
+            mode: 'recipe',
+            recipeId: recipe.id,
+            pillName: recipe.name,
+            tier: recipe.tier,
+            realm: recipe.realm,
+            matsUsed,
+            successRate,
+            qualityPct: ctx.bonuses.alchemyQualityPct,
+            doublePillChance: ctx.bonuses.alchemyDoublePillChance,
+            protectHerbChance: ctx.bonuses.alchemyProtectHerbChance,
+            cauldronDesc,
+            fireDesc,
+            gongfaName: gfAlch?.name || '',
+            gongfaGrade: gfAlch?.grade?.label || '',
+            hallTierName,
+          },
+        });
+        if (!q.ok) { showToast(q.reason, 'warning'); return; }
+        showToast(`已预存开炉炼制「${recipe.name}」！下一轮发消息将随正文自动炼制并同步 MVU`, 'success');
         this.render();
         return;
       }
@@ -1159,40 +1238,46 @@ export class ManorHudController {
           showToast('请先从储物袋勾选至少 1 味真实药材，不允许凭空开炉', 'warning');
           return;
         }
-        let missing = '';
-        const deductRes = await mutateMvuData(sd => {
-          const bag = sd.主角?.储物袋 || {};
-          for (const k of picked) {
-            if (!bag[k] || Number(bag[k].数量 || 0) < 1) { missing = k; return false; }
-          }
-          for (const k of picked) {
-            bag[k].数量 = Number(bag[k].数量) - 1;
-            if (bag[k].数量 <= 0) delete bag[k];
-          }
-          applyGongfaProficiencyGain(sd, 'alchemy', 1);
-          return true;
-        });
-        if (!deductRes.ok) {
-          showToast(missing ? `储物袋缺少「${missing}」，无法开炉` : '扣除药材失败', 'warning');
-          return;
-        }
-        const fac = ctx.state.facilities.alchemy;
-        const cauldron = fac.cauldron.equipped ? `${fac.cauldron.equipped.name}（${stripItemTag(fac.cauldron.equipped.desc)}）` : `${formatTierLabel(fac.cauldron.tier)}青铜丹炉`;
-        const fire = fac.fire.equipped ? `${fac.fire.equipped.name}（${stripItemTag(fac.fire.equipped.desc)}）` : `${formatTierLabel(fac.fire.tier)}丹火`;
-        const totalRate = Math.min(99, Number(ctx.hero.炼丹?.成功率 || 0) + ctx.bonuses.alchemySuccessBonus);
         const pillName = (this.uiState.customPillName || '').trim() || '灵丹';
+        const fac = ctx.state.facilities.alchemy;
+        const cauldronDesc = fac.cauldron.equipped
+          ? `${fac.cauldron.equipped.name}（${stripItemTag(fac.cauldron.equipped.desc)}）`
+          : `${formatTierLabel(fac.cauldron.tier)}青铜丹炉`;
+        const fireDesc = fac.fire.equipped
+          ? `${fac.fire.equipped.name}（${stripItemTag(fac.fire.equipped.desc)}）`
+          : `${formatTierLabel(fac.fire.tier)}丹火`;
+        const successRate = ctx.craftSync.alchemy.targetMvu;
         const gfAlch = ctx.bonuses.gongfa?.active?.alchemy;
-        const gfText = gfAlch ? `并运转${gfAlch.grade.label}丹诀《${gfAlch.name}》` : '';
-        const alchTierName = getBuildingTierInfo('alchemy', ctx.state.buildings.alchemy).name;
-        const prompt = `我在玄天仙庄「${alchTierName}」催动【${cauldron}】与【${fire}】${gfText}（综合成功率约 ${totalRate}%，丹纹极品率 +${ctx.bonuses.alchemyQualityPct}%），投入储物袋实有灵药【${picked.join('、')}】各1份（已扣除），正式开炉炼制「${pillName}」。`;
+        const hallTierName = getBuildingTierInfo('alchemy', ctx.state.buildings.alchemy).name;
+
+        const q = enqueuePendingOp({
+          type: 'alchemy_brew',
+          label: `自由开炉炼制「${pillName}」（耗材：${picked.join('、')}）`,
+          payload: {
+            mode: 'custom',
+            pillName,
+            tier: 0,
+            realm: '',
+            matsUsed: picked,
+            successRate,
+            qualityPct: ctx.bonuses.alchemyQualityPct,
+            doublePillChance: ctx.bonuses.alchemyDoublePillChance,
+            protectHerbChance: ctx.bonuses.alchemyProtectHerbChance,
+            cauldronDesc,
+            fireDesc,
+            gongfaName: gfAlch?.name || '',
+            gongfaGrade: gfAlch?.grade?.label || '',
+            hallTierName,
+          },
+        });
+        if (!q.ok) { showToast(q.reason, 'warning'); return; }
         this.uiState.customAlchemyMats = [];
-        fillOrSendTavernPrompt(prompt, settings.autoSend);
-        showToast(`已扣除「${picked.join('、')}」，自由炼丹指令已${settings.autoSend ? '发送' : '填入输入框'}！`, 'success');
+        showToast(`已预存自由开炉炼制「${pillName}」！下一轮将随正文同步结算`, 'success');
         this.render();
         return;
       }
 
-      // 炼器房（严格检测并强制扣除储物袋真实灵材）
+      /* ===== 炼器房预存开炉与温养 ===== */
       if (el.dataset.toggleForgeMat) {
         const mat = el.dataset.toggleForgeMat;
         const arr = this.uiState.forgeSelectedMats || [];
@@ -1209,63 +1294,66 @@ export class ManorHudController {
           showToast('请先从储物袋勾选至少 1 种真实锻造材料，不允许凭空锻器', 'warning');
           return;
         }
-        let missing = '';
-        const deductRes = await mutateMvuData(sd => {
-          const bag = sd.主角?.储物袋 || {};
-          for (const k of picked) {
-            if (!bag[k] || Number(bag[k].数量 || 0) < 1) { missing = k; return false; }
-          }
-          for (const k of picked) {
-            bag[k].数量 = Number(bag[k].数量) - 1;
-            if (bag[k].数量 <= 0) delete bag[k];
-          }
-          applyGongfaProficiencyGain(sd, 'forge', 1.2);
-          return true;
-        });
-        if (!deductRes.ok) {
-          showToast(missing ? `储物袋缺少「${missing}」，无法开炉锻器` : '扣除材料失败', 'warning');
-          return;
-        }
-        const name = (this.uiState.forgeTargetName || '').trim() || '灵器';
+        const targetName = (this.uiState.forgeTargetName || '').trim() || '灵器';
         const fac = ctx.state.facilities.forge;
-        const anvil = fac.anvil.equipped ? fac.anvil.equipped.name : `${formatTierLabel(fac.anvil.tier)}玄铁锻台`;
-        const flame = fac.flame.equipped ? fac.flame.equipped.name : `${formatTierLabel(fac.flame.tier)}淬火熔炉`;
-        const totalRate = Math.min(99, Number(ctx.hero.炼器?.成功率 || 0) + ctx.bonuses.forgeSuccessBonus);
+        const anvilDesc = fac.anvil.equipped ? fac.anvil.equipped.name : `${formatTierLabel(fac.anvil.tier)}玄铁锻台`;
+        const flameDesc = fac.flame.equipped ? fac.flame.equipped.name : `${formatTierLabel(fac.flame.tier)}淬火熔炉`;
+        const successRate = ctx.craftSync.forge.targetMvu;
         const gfForge = ctx.bonuses.gongfa?.active?.forge;
-        const gfText = gfForge ? `并施展${gfForge.grade.label}器典《${gfForge.name}》（${gfForge.mastery.stageLabel}）` : '';
-        const forgeTierName = getBuildingTierInfo('forge', ctx.state.buildings.forge).name;
-        const prompt = `我步入玄天仙庄「${forgeTierName}」，以【${anvil}】承坯、引【${flame}】熔炼实有灵材【${picked.join('、')}】各1份（已从储物袋扣除）${gfText}，借自身「${ctx.bonuses.root.rawText}」与炼器房加成（综合成功率约 ${totalRate}%），全力锻造「${name}」。`;
+        const hallTierName = getBuildingTierInfo('forge', ctx.state.buildings.forge).name;
+
+        const q = enqueuePendingOp({
+          type: 'forge_craft',
+          label: `开炉锻造「${targetName}」（耗材：${picked.join('、')}）`,
+          payload: {
+            targetName,
+            matsUsed: picked,
+            successRate,
+            protectMatChance: ctx.bonuses.forgeProtectMatChance,
+            anvilDesc,
+            flameDesc,
+            gongfaName: gfForge?.name || '',
+            gongfaGrade: gfForge?.grade?.label || '',
+            hallTierName,
+          },
+        });
+        if (!q.ok) { showToast(q.reason, 'warning'); return; }
         this.uiState.forgeSelectedMats = [];
-        fillOrSendTavernPrompt(prompt, settings.autoSend);
-        showToast(`已扣除「${picked.join('、')}」，锻造指令已${settings.autoSend ? '发送' : '填入输入框'}！`, 'success');
+        showToast(`已预存开炉锻造「${targetName}」！下一轮将随正文锻器并同步 MVU`, 'success');
         this.render();
         return;
       }
       if (el.dataset.temperArtifact) {
         const artName = el.dataset.temperArtifact;
-        const prompt = `我将「${artName}」置于玄天仙庄炼器房器灵温养阵中，引动灵脉元气与淬火雷池细细温养修复其损耗，稳固器灵灵韵。`;
-        fillOrSendTavernPrompt(prompt, settings.autoSend);
-        showToast('器物温养指令已填入输入框！', 'success');
+        const already = ctx.pendingOps.some(o => o.type === 'temper_artifact' && o.payload?.artifactName === artName);
+        if (already) {
+          showToast(`「${artName}」已在本轮预存温养队列中`, 'info');
+          return;
+        }
+        const repairAmount = Math.max(8, (ctx.bonuses.forgeRepairPerTurn || 1) * 2);
+        const q = enqueuePendingOp({
+          type: 'temper_artifact',
+          label: `器灵温养「${artName}」（额外修复损耗 -${repairAmount}%）`,
+          payload: { artifactName: artName, repairAmount },
+        });
+        if (!q.ok) { showToast(q.reason, 'warning'); return; }
+        showToast(`已预存温养「${artName}」，下一轮随正文修复损耗！`, 'success');
+        this.render();
         return;
       }
 
-      // 灵宠房工作区
+      /* ===== 灵宠房预存派遣与投喂 ===== */
       if (el.dataset.togglePet) {
         const petName = el.dataset.togglePet;
-        const st = loadManorState();
-        const idx = st.stationedPets.indexOf(petName);
-        if (idx >= 0) {
-          st.stationedPets.splice(idx, 1);
-          showToast(`已撤回「${petName}」的灵田驻守`, 'info');
-        } else {
-          if (st.stationedPets.length >= ctx.bonuses.maxPetSlots) {
-            showToast(`当前栖灵兽巢最多同时驻守 ${ctx.bonuses.maxPetSlots} 只灵宠，请升阶兽巢或替换高阶兽巢器物`, 'warning');
-            return;
-          }
-          st.stationedPets.push(petName);
-          showToast(`已派遣「${petName}」驻守灵田，加快灵植生长！`, 'success');
-        }
-        saveManorState(st);
+        const isOn = ctx.bonuses.activePets.includes(petName);
+        const mode = isOn ? 'recall' : 'station';
+        const q = enqueuePendingOp({
+          type: 'toggle_pet',
+          label: isOn ? `撤回灵宠「${petName}」驻守` : `派遣灵宠「${petName}」驻守灵田`,
+          payload: { petName, mode },
+        });
+        if (!q.ok) { showToast(q.reason, 'warning'); return; }
+        showToast(isOn ? `已预存撤回「${petName}」` : `已预存派遣「${petName}」驻守灵田！`, 'success');
         this.render();
         return;
       }
@@ -1282,38 +1370,27 @@ export class ManorHudController {
       if (el.dataset.confirmFeedPet) {
         const itemName = el.dataset.confirmFeedPet;
         const petName = this.uiState.feedPetName;
-        if (!itemName || !petName) return;
-        let gainedText = '';
-        let gfGain = null;
+        const bagItem = ctx.stat?.主角?.储物袋?.[itemName];
+        if (!itemName || !petName || !bagItem) return;
         const feedMult = 1 + (ctx.bonuses.petFeedBoostPct || 0) / 100;
-        const res = await mutateMvuData(sd => {
-          const bag = sd.主角?.储物袋;
-          const pet = sd.灵宠?.[petName];
-          if (!bag?.[itemName] || Number(bag[itemName].数量 || 0) < 1 || !pet) return false;
-          const tier = detectHerbTier(itemName, bag[itemName].描述);
-          bag[itemName].数量 = Number(bag[itemName].数量) - 1;
-          if (bag[itemName].数量 <= 0) delete bag[itemName];
-          const addFavor = Math.min(20, Math.round((3 + tier) * feedMult));
-          const addMp = Math.min(60, Math.round((12 + tier * 3) * feedMult));
-          const addExp = Math.min(40, Math.round((4 + tier * 2) * feedMult));
-          pet.亲密度 = Math.min(100, (Number(pet.亲密度 || 0) || 0) + addFavor);
-          pet.灵力 = Math.min(100, (Number(pet.灵力 || 0) || 0) + addMp);
-          pet.修为 = Math.min(100, (Number(pet.修为 || 0) || 0) + addExp);
-          gainedText = `亲密+${addFavor}、灵力+${addMp}、修为+${addExp}`;
-          gfGain = applyGongfaProficiencyGain(sd, 'pets', 1);
-          return true;
+        const tier = detectHerbTier(itemName, bagItem.描述);
+        const addFavor = Math.min(20, Math.round((3 + tier) * feedMult));
+        const addMp = Math.min(60, Math.round((12 + tier * 3) * feedMult));
+        const addExp = Math.min(40, Math.round((4 + tier * 2) * feedMult));
+
+        const q = enqueuePendingOp({
+          type: 'feed_pet',
+          label: `投喂灵宠「${petName}」食「${itemName}」（亲密+${addFavor}/灵力+${addMp}/修为+${addExp}）`,
+          payload: { petName, itemName, addFavor, addMp, addExp },
         });
-        if (!res.ok) { showToast('投喂失败：储物袋物品不足或未找到该灵宠', 'warning'); return; }
+        if (!q.ok) { showToast(q.reason, 'warning'); return; }
         this.uiState.feedPetName = '';
-        const prompt = `我在玄天仙庄灵宠房取出「${itemName}」×1 喂给「${petName}」，它欢欣吞服炼化，气息愈发灵动（${gainedText}）。`;
-        fillOrSendTavernPrompt(prompt, settings.autoSend);
-        const gfMsg = gfGain ? (gfGain.bottleneck ? `；「${gfGain.name}」已臻瓶颈(99%)` : `；「${gfGain.name}」熟练+${gfGain.gained}`) : '';
-        showToast(`投喂「${petName}」成功！${gainedText}${gfMsg}`, 'success');
+        showToast(`已预存投喂「${petName}」，下一轮随正文更新灵宠数值！`, 'success');
         this.render();
         return;
       }
 
-      // 自定义人物/灵宠立绘
+      /* ===== 自定义立绘 ===== */
       if (el.dataset.editPortrait) {
         const name = el.dataset.editPortrait;
         const hw = getHostWindow();
@@ -1326,7 +1403,7 @@ export class ManorHudController {
         return;
       }
 
-      // 迎客亭赠礼
+      /* ===== 迎客亭预存赠礼 ===== */
       if (el.dataset.pickRec) {
         this.uiState.giftRecKey = el.dataset.pickRec;
         this.uiState.giftDraftDirty = false;
@@ -1351,20 +1428,36 @@ export class ManorHudController {
         const draftTa = this.shadow.getElementById('dy-gift-draft');
         const itemName = itemSel?.value;
         const qty = Math.max(1, Number(qtyInput?.value) || 1);
-        const text = draftTa?.value?.trim();
-        if (!itemName || !text) return;
+        const dialogue = draftTa?.value?.trim();
+        if (!itemName || !dialogue) return;
 
-        const res = await mutateMvuData(sd => {
-          const bag = sd.主角?.储物袋;
-          if (!bag?.[itemName] || Number(bag[itemName].数量 || 0) < qty) return false;
-          bag[itemName].数量 = Number(bag[itemName].数量) - qty;
-          if (bag[itemName].数量 <= 0) delete bag[itemName];
-          return true;
+        const recipients = [];
+        for (const [n, o] of Object.entries(ctx.stat?.道侣 || {})) recipients.push({ key: `道侣:${n}`, name: n, role: '道侣', favor: Number(o?.亲密 ?? 100) });
+        for (const [n, o] of Object.entries(ctx.stat?.人物 || ctx.stat?.NPC || {})) recipients.push({ key: `人物:${n}`, name: n, role: o?.身份 || '人物', favor: Number(o?.好感度 ?? o?.好感 ?? 0) });
+        for (const [n, o] of Object.entries(ctx.stat?.灵宠 || {})) recipients.push({ key: `灵宠:${n}`, name: n, role: '灵宠', favor: Number(o?.亲密度 ?? 50) });
+        const rec = recipients.find(r => r.key === this.uiState.giftRecKey) || recipients[0];
+        if (!rec) return;
+
+        const mood = this.uiState.giftMood || (rec.favor < 0 ? 'evil' : rec.favor >= 40 ? 'friendly' : 'neutral');
+        const moodMap = { friendly: '友好结缘', neutral: '平淡礼数', evil: '羞辱震慑' };
+
+        const q = enqueuePendingOp({
+          type: 'send_gift',
+          label: `赠予${rec.role}「${rec.name}」：${itemName}×${qty}（${moodMap[mood] || '礼数'}）`,
+          payload: {
+            recKey: rec.key,
+            recName: rec.name,
+            recRole: rec.role,
+            itemName,
+            qty,
+            mood,
+            moodLabel: moodMap[mood] || '平淡',
+            dialogue,
+          },
         });
-        if (!res.ok) { showToast('储物袋原物数量不足，无法赠送', 'warning'); return; }
-        fillOrSendTavernPrompt(text, settings.autoSend);
+        if (!q.ok) { showToast(q.reason, 'warning'); return; }
         this.uiState.giftDraftDirty = false;
-        showToast(`已消耗「${itemName}」×${qty}，赠礼指令已写入！`, 'success');
+        showToast(`已预存向「${rec.name}」赠礼「${itemName}」×${qty}！下一轮发消息将随正文自然触发反应`, 'success');
         this.render();
       }
     });

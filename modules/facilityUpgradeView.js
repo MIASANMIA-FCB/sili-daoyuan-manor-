@@ -92,7 +92,7 @@ export function renderHallHeroBanner(hallId, state, bonuses, gauges = []) {
           <span class="sec-sub">整体殿宇升阶带来丰厚主收益，四殿齐升触发庄园总阶共鸣</span>
           ${
             nextT
-              ? `<button type="button" class="pill-btn gold" data-upg-building="${hallId}">晋升「${esc(nextT.name)}」· ${formatStoneCost(nextT.cost)}</button>`
+              ? `<button type="button" class="pill-btn gold" data-upg-building="${hallId}">✦ 预存晋升「${esc(nextT.name)}」· ${formatStoneCost(nextT.cost)}</button>`
               : `<span class="res-pill">✦ ${esc(curT.name)} · 极境</span>`
           }
         </div>
@@ -153,9 +153,9 @@ export function renderFacilityConfigTab(hallId, state, bonuses, gauges = []) {
             ${
               !isCustom
                 ? nextTier
-                  ? `<button type="button" class="pill-btn gold" data-upg-fac="${hallId}:${slot.id}">升至${formatTierLabel(nextTier)} · ${formatStoneCost(upgCost)}</button>`
+                  ? `<button type="button" class="pill-btn gold" data-upg-fac="${hallId}:${slot.id}">预存升至${formatTierLabel(nextTier)} · ${formatStoneCost(upgCost)}</button>`
                   : `<span class="hc-tag gold">已至九阶圆满</span>`
-                : `<button type="button" class="pill-btn danger" data-unequip-fac="${hallId}:${slot.id}">卸下换回默认</button>`
+                : `<button type="button" class="pill-btn danger" data-unequip-fac="${hallId}:${slot.id}">预存卸下</button>`
             }
             <button type="button" class="pill-btn" data-swap-fac="${hallId}:${slot.id}">更换器物</button>
           </div>

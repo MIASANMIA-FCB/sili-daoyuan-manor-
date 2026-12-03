@@ -1,12 +1,15 @@
 /**
- * 正文 AI 物品与百艺功法微标签动态注入器
- * 仅在检测到《道渊》角色卡 + 主角拥有「真·种田流」气运时通过 SillyTavern 原生 setExtensionPrompt 注入，
- * 切到其他角色卡或无此气运时自动置空，0 污染。
+ * 正文 AI 暗标规则与预存事务瞬态动态注入器 (v1.3.0)
+ * 仅在检测到《道渊》角色卡 + 主角拥有「真·种田流」气运时通过 SillyTavern 原生 setExtensionPrompt 注入：
+ * 1. depth:2 常驻轻量物品与百艺功法微标签规则（~180字）
+ * 2. depth:1 瞬态「本轮预存事务与 MVU 同步单」（平时为空 0 Token，仅当有预存操作或加成差值时自动挂载，结算完立即清空）
  */
 
 import { checkFarmingFortune, getHostWindow, getSTContext, isDaoyuanCardActive, readLatestMvuData } from './stHostAdapter.js';
+import { buildTurnSyncPrompt, projectManorContext } from './pendingSyncEngine.js';
 
-const PROMPT_KEY = 'daoyuan_manor_item_tagging_v1';
+const PROMPT_TAGGING_KEY = 'daoyuan_manor_item_tagging_v1';
+const PROMPT_PENDING_KEY = 'daoyuan_manor_pending_sync_v1';
 
 const ITEM_TAGGING_INSTRUCTION = `[玄天仙庄物品与百艺功法暗标规则]
 当你在 MVU 变量中向「主角.储物袋」「主角.器物」或「主角.功法」新增条目时，请仅对确属下列用途的条目在「描述」末尾附带唯一一个对应标签（普通兵器、防具、令牌、灵石、成丹、矿石，以及普通战斗/身法/防御功法严禁加标签）：
@@ -14,30 +17,39 @@ const ITEM_TAGGING_INSTRUCTION = `[玄天仙庄物品与百艺功法暗标规则
 2. 可装入仙庄殿堂作为设施的器物，依用途选一：【设施:灵壤/灵泉/聚灵阵/农具/护园阵/丹炉/丹火/提纯器/锁香器/药柜/锻台/熔炉/锻锤/淬炼池/温养阵/兽巢/兽泉/御兽器/育兽阵/食盆】。
 3. 专精修仙百艺的特殊功法（仅限明确用于种田、炼丹、炼器、御兽或洞天温养的法门），依用途选一：【功法:灵植】、【功法:炼丹】、【功法:炼器】、【功法:御兽】、【功法:洞天】。`;
 
-export function syncItemTaggingPrompt() {
+function writeExtensionPrompt(key, content, depth = 2) {
   const hw = getHostWindow();
   const ctx = getSTContext();
   const setPromptFn = ctx?.setExtensionPrompt || hw.setExtensionPrompt;
   if (typeof setPromptFn !== 'function') return;
-
-  const mvu = readLatestMvuData();
-  const fortune = checkFarmingFortune(mvu?.stat_data);
-  const shouldInject = isDaoyuanCardActive() && fortune.hasFortune;
-
   try {
-    // position=1 (in_chat), depth=2, scan=false, role=0 (system)
-    setPromptFn(PROMPT_KEY, shouldInject ? ITEM_TAGGING_INSTRUCTION : '', 1, 2, false, 0);
+    // position=1 (in_chat), depth, scan=false, role=0 (system)
+    setPromptFn(key, content || '', 1, depth, false, 0);
   } catch {
     try {
-      setPromptFn(PROMPT_KEY, shouldInject ? ITEM_TAGGING_INSTRUCTION : '', 1, 2);
+      setPromptFn(key, content || '', 1, depth);
     } catch {}
   }
 }
 
+export function syncItemTaggingPrompt() {
+  const mvu = readLatestMvuData();
+  const fortune = checkFarmingFortune(mvu?.stat_data);
+  const shouldInject = isDaoyuanCardActive() && fortune.hasFortune && !fortune.suppressed;
+
+  writeExtensionPrompt(PROMPT_TAGGING_KEY, shouldInject ? ITEM_TAGGING_INSTRUCTION : '', 2);
+
+  if (!shouldInject) {
+    writeExtensionPrompt(PROMPT_PENDING_KEY, '', 1);
+    return;
+  }
+
+  const projected = projectManorContext(null, mvu?.stat_data || {});
+  const pendingPrompt = buildTurnSyncPrompt(projected);
+  writeExtensionPrompt(PROMPT_PENDING_KEY, pendingPrompt, 1);
+}
+
 export function clearItemTaggingPrompt() {
-  const hw = getHostWindow();
-  const ctx = getSTContext();
-  const setPromptFn = ctx?.setExtensionPrompt || hw.setExtensionPrompt;
-  if (typeof setPromptFn !== 'function') return;
-  try { setPromptFn(PROMPT_KEY, '', 1, 2); } catch {}
+  writeExtensionPrompt(PROMPT_TAGGING_KEY, '', 2);
+  writeExtensionPrompt(PROMPT_PENDING_KEY, '', 1);
 }

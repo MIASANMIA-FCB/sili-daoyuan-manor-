@@ -1,15 +1,21 @@
 /**
- * 《道渊》玄天仙庄 · 真·种田流（SillyTavern 原生第三方插件入口）
- * - 纯浏览器 ES Modules，无构建步骤，锚定 import.meta.url，完全独立运行不依赖魔眼视界
- * - 同时支持与 Huamuy/daoyuan-mystic-eye 友好共存（悬浮球自动错位 + 立绘缓存复用）
+ * 《道渊》玄天仙庄 · 真·种田流（SillyTavern 原生第三方插件入口 v1.3.0）
+ * - 纯浏览器 ES Modules，无构建步骤，锚定 import.meta.url，完全独立运行
+ * - 全量预存待办队列 + 下一轮随正文双向 MVU 同步 + 智能核账防漏补齐
  */
 
 import {
   exportManorStateJson,
   importManorStateJson,
   loadManorState,
-  settleTurnIfNeeded,
 } from './core/manorState.js';
+import {
+  capturePreTurnBaseline,
+  clearAllPendingOps,
+  projectManorContext,
+  registerPromptSyncHook,
+  settleTurnIfNeeded,
+} from './core/pendingSyncEngine.js';
 import { clearItemTaggingPrompt, syncItemTaggingPrompt } from './core/promptInjector.js';
 import {
   getHostDocument,
@@ -73,6 +79,7 @@ async function mountExtensionSettings(hud) {
       autoSend.checked = Boolean(settings.autoSend);
       autoSend.addEventListener('change', () => {
         saveSettings({ autoSend: autoSend.checked });
+        hud.render();
       });
     }
 
@@ -103,6 +110,7 @@ async function mountExtensionSettings(hud) {
       try {
         const text = await file.text();
         importManorStateJson(text);
+        syncItemTaggingPrompt();
         showToast('存档导入成功！', 'success');
         hud.render();
       } catch {
@@ -121,41 +129,82 @@ export async function initDaoyuanManorExtension() {
     try { hw[CLEANUP_KEY](); } catch {}
   }
 
+  registerPromptSyncHook(() => syncItemTaggingPrompt());
+
   const hud = new ManorHudController();
   hud.mount();
   await mountExtensionSettings(hud);
   syncItemTaggingPrompt();
 
-  const unsub = subscribeHostEvents(
-    async () => {
-      const res = await settleTurnIfNeeded(false);
-      if (res?.maturedNow > 0) {
-        showToast(`玄天仙庄有 ${res.maturedNow} 株灵植成熟可采收！`, 'success');
+  let fallbackSettleTimer = null;
+
+  const runSettlementAndNotify = async () => {
+    if (fallbackSettleTimer) {
+      clearTimeout(fallbackSettleTimer);
+      fallbackSettleTimer = null;
+    }
+    const res = await settleTurnIfNeeded(false);
+    if (res?.settled) {
+      const msgs = [];
+      if (res.committedOpsCount > 0) msgs.push(`${res.committedOpsCount} 项预存已随正文同步`);
+      if (res.maturedNow > 0) msgs.push(`${res.maturedNow} 株灵植成熟可采收`);
+      if (res.craftPromotions?.length) msgs.push(res.craftPromotions.join('、'));
+      if (msgs.length) {
+        showToast(`玄天仙庄：${msgs.join(' · ')}！`, 'success');
       }
+    }
+    syncItemTaggingPrompt();
+    hud.render();
+  };
+
+  const unsub = subscribeHostEvents({
+    onBeforeGenerate: () => {
+      capturePreTurnBaseline();
       syncItemTaggingPrompt();
     },
-    () => {
+    onMvuUpdated: () => {
+      // 首选精准时机：MVU 已将新楼层 UpdateVariable 写入 stat_data，立即核账对账并推进仙庄回合
+      runSettlementAndNotify();
+    },
+    onMessageRendered: () => {
+      // 兜底时机：若本轮 AI 未输出 UpdateVariable 块（950ms 内未触发 mvu_variable_update_ended），仍确保仙庄预存与灵田正常结算
+      if (fallbackSettleTimer) clearTimeout(fallbackSettleTimer);
+      fallbackSettleTimer = setTimeout(() => {
+        fallbackSettleTimer = null;
+        runSettlementAndNotify();
+      }, 950);
+    },
+    onFloorOrStateChanged: async () => {
+      // 切档、删楼回退或重roll后同步校准快照
+      await settleTurnIfNeeded(false);
       syncItemTaggingPrompt();
       hud.render();
-    }
-  );
+    },
+  });
 
-  // 暴露轻量全局 API 供调试或其他插件联动
+  // 暴露全局 API 供调试或联动查询
   hw.DaoyuanManor = {
-    version: '1.0.0',
+    version: '1.3.0',
     open: () => hud.setOpen(true),
     close: () => hud.setOpen(false),
     refresh: () => hud.render(),
     settleTurn: () => settleTurnIfNeeded(true).then(() => hud.render()),
+    clearPending: () => {
+      clearAllPendingOps();
+      hud.render();
+    },
     setTheme: (themeKey) => {
       saveSettings({ theme: themeKey });
       hud.applyTheme(themeKey);
     },
     getState: () => loadManorState(),
+    getProjected: () => projectManorContext(),
   };
 
   hw[CLEANUP_KEY] = () => {
+    if (fallbackSettleTimer) clearTimeout(fallbackSettleTimer);
     unsub();
+    registerPromptSyncHook(null);
     clearItemTaggingPrompt();
     hud.destroy();
     getHostDocument().getElementById('dy-manor-ext-settings-root')?.remove();
@@ -163,14 +212,12 @@ export async function initDaoyuanManorExtension() {
   };
 
   ensureImageLibraryLoaded(false).then(() => hud.render());
-  // 延迟 3 秒二次补拉道渊工坊 MOD 立绘（防止工坊远端脚本晚于本扩展加载完成）
   setTimeout(() => {
     ensureImageLibraryLoaded(false).then(() => hud.render());
   }, 3200);
   return hud;
 }
 
-// 自动在 DOM 就绪后启动
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', () => initDaoyuanManorExtension(), { once: true });
 } else {

@@ -1,7 +1,7 @@
 /**
- * 新中式器物四套主题 + Shadow DOM 完整隔离样式表
- * - PC 与手机端始终保持【左右双栏分隔】主界面（复刻预览图排版，绝不上下错位堆叠）
- * - 全容器原生丝滑触控滚动（-webkit-overflow-scrolling: touch + touch-action: pan-y + min-height: 0 严格传导）
+ * 新中式器物四套主题 + Shadow DOM 完整隔离样式表 (v1.3.0)
+ * - PC 与手机端始终保持【左右双栏分隔】主界面
+ * - 新增顶栏下方「待随下轮正文同步（预存待办栏）」及折叠明细抽屉样式
  */
 
 export const THEMES = {
@@ -115,7 +115,7 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
   font-family: ui-monospace, Consolas, monospace;
 }
 
-/* 主悬浮窗容器（打开时置顶，不被其他悬浮球遮挡） */
+/* 主悬浮窗容器 */
 .panel-window {
   container-type: inline-size; container-name: panel;
   position: fixed; z-index: 2147483645;
@@ -157,12 +157,16 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
 
 .top-right { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
 .stone-pill {
-  display: inline-flex; align-items: center; gap: 9px; padding: 4px 11px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 8px; padding: 4px 11px; border-radius: 999px;
   background: rgba(6, 13, 16, 0.76); border: 1px solid rgba(216,184,120,0.34);
   font-size: 11.5px; color: var(--sub); white-space: nowrap;
 }
 .st-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .st-item b { color: var(--text); font-family: ui-monospace, Consolas, monospace; font-weight: 700; }
+.st-frozen {
+  color: var(--gold-hi); font-size: 10.5px; padding-left: 5px;
+  border-left: 1px solid rgba(216,184,120,0.3);
+}
 .st-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 .st-top { background: #e8a8ff; box-shadow: 0 0 6px #e8a8ff; }
 .st-hi  { background: #f3d284; box-shadow: 0 0 6px #f3d284; }
@@ -177,7 +181,66 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
 .t-btn:hover { background: rgba(216,184,120,0.22); border-color: var(--gold-hi); }
 .t-btn.sq { width: 28px; padding: 0; font-size: 15px; }
 
-/* 主体舞台：严格限制高度传导以保证内部滚动生效 */
+/* ===== v1.3.0 预存待办与下一轮随正文同步栏 ===== */
+.pending-bar {
+  display: none; flex-direction: column; flex-shrink: 0;
+  background: linear-gradient(90deg, rgba(36, 30, 18, 0.9), rgba(14, 30, 34, 0.92));
+  border-bottom: 1px solid rgba(248, 228, 184, 0.42);
+  box-shadow: inset 0 -1px 0 rgba(216, 184, 120, 0.15);
+}
+.pending-bar.is-visible { display: flex; }
+.pb-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 14px; flex-wrap: wrap;
+}
+.pb-info {
+  display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1;
+  font-size: 11.5px; color: var(--gold-hi);
+}
+.pb-dot {
+  width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
+  background: var(--gold-hi); box-shadow: 0 0 8px var(--gold-hi);
+}
+.pb-summary {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pb-actions {
+  display: flex; align-items: center; gap: 6px; flex-shrink: 0; flex-wrap: wrap;
+}
+.pb-btn {
+  height: 25px; padding: 0 10px; border-radius: 999px; cursor: pointer;
+  font-family: inherit; font-size: 11px; white-space: nowrap;
+  border: 1px solid rgba(216,184,120,0.42); background: rgba(255,255,255,0.06);
+  color: var(--text); transition: all 0.16s;
+}
+.pb-btn:hover { border-color: var(--gold-hi); background: rgba(216,184,120,0.2); color: var(--gold-hi); }
+.pb-btn.gold {
+  border-color: rgba(248,228,184,0.75);
+  background: linear-gradient(135deg, rgba(216,184,120,0.42), rgba(168,126,58,0.24));
+  color: var(--gold-hi); font-weight: 700;
+}
+.pb-btn.danger {
+  border-color: rgba(224,108,117,0.5); background: rgba(224,108,117,0.12); color: #ffc2c7;
+}
+.pb-drawer {
+  display: none; flex-direction: column; gap: 5px;
+  padding: 6px 14px 9px 14px; max-height: 170px;
+  overflow-y: auto; -webkit-overflow-scrolling: touch;
+  border-top: 1px dashed rgba(216,184,120,0.24);
+  background: rgba(6, 13, 16, 0.65);
+}
+.pb-drawer.is-open { display: flex; }
+.pb-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 9px; border-radius: 8px; font-size: 11.5px;
+  background: rgba(15, 29, 34, 0.76); border: 1px solid rgba(216,184,120,0.2);
+}
+.pb-item.is-auto {
+  border-color: rgba(114,199,184,0.35); background: rgba(12, 31, 33, 0.72); color: var(--jade-hi);
+}
+.pb-item-text { flex: 1; min-width: 0; word-break: break-word; line-height: 1.4; }
+
+/* 主体舞台 */
 .stage {
   position: relative; flex: 1 1 auto; height: 0; min-height: 0; overflow: hidden;
 }
@@ -265,7 +328,7 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
   padding: 1px 7px; border-radius: 999px; white-space: nowrap; font-size: 10.5px;
   background: rgba(114,199,184,0.12); border: 1px solid rgba(114,199,184,0.3); color: var(--jade-hi);
 }
-.hc-tag.gold { background: rgba(216,184,120,0.16); border-color: rgba(216,184,120,0.45); color: var(--gold-hi); }
+.hc-tag.gold { background: rgba(216,184,120,0.16); border: 1px solid rgba(216,184,120,0.45); color: var(--gold-hi); }
 .hc-enter { color: var(--gold-hi); font-weight: 600; white-space: nowrap; flex-shrink: 0; }
 
 /* 右侧：跟随酒馆的 User 主角立绘面板 */
@@ -495,7 +558,6 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
   border-color: var(--gold-hi); background: rgba(216,184,120,0.24); color: var(--gold-hi); font-weight: 700;
 }
 
-/* 八大灵植手绘图标容器 */
 .herb-art-wrap {
   border-radius: 10px; overflow: hidden; flex-shrink: 0;
   border: 1px solid rgba(114,199,184,0.45);
@@ -508,7 +570,6 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
 }
 .herb-art-img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
-/* 殿宇高清全图灯箱（100% 原比例无裁剪完整赏图） */
 .lightbox-box {
   position: relative; width: 100%; max-width: 960px; max-height: 92%;
   border-radius: 14px; overflow: hidden;
@@ -543,7 +604,7 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
 .gauge-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #56a897, #9ff2e2); }
 .gauge-fill.gold { background: linear-gradient(90deg, #c69948, #fae5b5); }
 
-/* 灵药园严格等宽 3×3 九宫格（永不超宽截断） */
+/* 灵药园严格等宽 3×3 九宫格 */
 .plots-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -588,7 +649,7 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
 .slot-desc { font-size: 11.5px; color: var(--sub); line-height: 1.5; flex: 1; word-break: break-word; }
 .slot-origin { font-size: 10.5px; color: var(--jade-hi); }
 
-/* 配方卡（炼丹房突破丹方） */
+/* 配方卡 */
 .recipe-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 215px), 1fr)); gap: 9px; }
 .recipe-card {
   border-radius: 12px; padding: 11px 12px; cursor: pointer; min-width: 0; max-width: 100%;
@@ -663,7 +724,6 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
   border: 1px dashed rgba(255,255,255,0.14); border-radius: 12px; line-height: 1.65;
 }
 
-/* 灵田点击操作浮窗 & 替换器物浮窗 */
 .swap-modal {
   position: absolute; inset: 0; z-index: 35; display: none;
   align-items: center; justify-content: center; padding: 12px;
@@ -687,9 +747,11 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
   overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y;
 }
 
-/* ===== 宽屏桌面适配：窗口宽度 ≥ 900px 时放大排版、双栏更舒展 ===== */
+/* ===== 宽屏桌面适配 ===== */
 @container panel (min-width: 900px) {
   .topbar { padding: 9px 22px; min-height: 52px; }
+  .pb-head { padding: 7px 22px; }
+  .pb-drawer { padding: 8px 22px 11px 22px; }
   .brand-title { font-size: 19px; }
   .l1-dual { grid-template-columns: 44% 56%; }
   .l1-left { padding: 16px 16px 24px 22px; gap: 12px; }
@@ -739,15 +801,17 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
   .l2-body { padding-left: 40px; padding-right: 40px; }
 }
 
-/* ===== 窄屏/手机竖屏精细适配：保持左右双栏分屏，精简字号与间距，确保两边都能顺滑上下滑动 ===== */
+/* ===== 窄屏/手机竖屏精细适配 ===== */
 @media (max-width: 680px) {
   .topbar { padding: 6px 10px; flex-wrap: wrap; gap: 6px; }
+  .pb-head { padding: 6px 10px; gap: 6px; }
+  .pb-drawer { padding: 6px 10px 8px 10px; }
+  .pb-summary { white-space: normal; }
   .brand-title { font-size: 14.5px; letter-spacing: 1px; }
   .brand-sub { display: none; }
   .top-right { width: 100%; justify-content: space-between; gap: 6px; }
-  .stone-pill { flex: 1; justify-content: space-around; font-size: 10.5px; padding: 3px 8px; gap: 5px; }
+  .stone-pill { flex: 1; justify-content: space-around; font-size: 10.5px; padding: 3px 8px; gap: 5px; overflow-x: auto; }
 
-  /* 严格维持左右双栏分屏（左47% 五殿列表可滑，右53% 主角立绘+信息卡） */
   .l1-dual {
     grid-template-columns: 47% 53%;
     grid-template-rows: minmax(0, 1fr);
@@ -782,7 +846,6 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
   .hero-note { font-size: 9.5px; }
   .hero-foot .pill-btn { width: 100%; text-align: center; padding: 5px 8px; font-size: 11px; }
 
-  /* 二级全屏面板窄屏适配（全部 minmax(0, 1fr) 绝不超宽截断） */
   .plots-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
   .plot-tile { min-height: 102px; padding: 22px 4px 8px 4px; }
   .plot-name { font-size: 11px; }
@@ -792,10 +855,6 @@ export function buildShadowStyles(themeKey = 'pine-gold') {
   return mirrorNarrowToContainer(css);
 }
 
-/**
- * 窄屏规则同时对“浏览器视口”与“悬浮窗容器宽度”生效：
- * 手机竖屏走 @media；桌面端把悬浮窗拖窄时走 @container panel，排版与手机一致。
- */
 function mirrorNarrowToContainer(css) {
   const m = css.match(/@media \(max-width: 680px\) \{([\s\S]*)\n\}\s*$/);
   if (!m) return css;

@@ -1,17 +1,20 @@
 /**
- * SillyTavern / MVU / TavernHelper 宿主持久化与跨帧桥接层
- * 借鉴 daoyuan-mystic-eye 的原生插件框架，同时 100% 支持无魔眼独立运行。
+ * SillyTavern / MVU / TavernHelper 宿主持久化与跨帧桥接层 (v1.3.0)
+ * - 零输入框污染（Zero Chat-Input Writes）：日常操作全走预存队列，绝不覆盖玩家输入框草稿
+ * - 最新有效楼层防空白回溯（Latest-Valid-Floor Anti-Blank Anchoring）：流式生成期间自动回溯最近有效 stat_data
+ * - 完整捕获发送前基准事件、MVU 变量解析完成事件、楼层重roll（Swipe）与删楼回退事件
  */
 
 const SETTINGS_KEY = 'daoyuan_manor_ext_settings_v1';
-const STATE_PREFIX = 'daoyuan_manor_save_v4:';
+const STATE_PREFIX_V5 = 'daoyuan_manor_save_v5:';
+const STATE_PREFIX_V4 = 'daoyuan_manor_save_v4:';
 const LAYOUT_KEY = 'daoyuan_manor_layout_v5';
 
 export const DEFAULT_SETTINGS = {
   theme: 'pine-gold',
   onlyDaoyuan: true,
   forceShow: false,
-  autoSend: false,
+  autoSend: true, // v1.3.0 映射为「显示闭关推进本轮快捷按钮」
 };
 
 export function getHostWindow() {
@@ -91,62 +94,128 @@ export function getChatScopeId() {
 }
 
 export function getStateStorageKey() {
-  return STATE_PREFIX + getChatScopeId();
+  return STATE_PREFIX_V5 + getChatScopeId();
 }
 
-export function getLatestMessageId() {
+export function getLegacyStateStorageKey() {
+  return STATE_PREFIX_V4 + getChatScopeId();
+}
+
+/**
+ * 获取当前最新楼层游标（同时返回 msgId 与 swipeId，精准区分新楼层、重roll与删楼回退）
+ */
+export function getLatestFloorCursor() {
   const ctx = getSTContext();
   if (Array.isArray(ctx?.chat) && ctx.chat.length > 0) {
-    return ctx.chat.length - 1;
+    const msgId = ctx.chat.length - 1;
+    const msg = ctx.chat[msgId];
+    const swipeId = Number(msg?.swipe_id ?? 0) || 0;
+    const isUser = Boolean(msg?.is_user);
+    return {
+      msgId,
+      swipeId,
+      isUser,
+      key: `${msgId}:${swipeId}`,
+    };
   }
   const hw = getHostWindow();
   try {
-    if (typeof hw.getLastMessageId === 'function') {
-      return hw.getLastMessageId();
-    }
-    if (hw.TavernHelper && typeof hw.TavernHelper.getLastMessageId === 'function') {
-      return hw.TavernHelper.getLastMessageId();
+    const fn = hw.getLastMessageId || hw.TavernHelper?.getLastMessageId;
+    if (typeof fn === 'function') {
+      const id = Number(fn());
+      if (Number.isFinite(id) && id >= 0) {
+        return { msgId: id, swipeId: 0, isUser: false, key: `${id}:0` };
+      }
     }
   } catch {}
-  return -1;
+  if (hw.__DY_MANOR_MOCK_CURSOR__) {
+    return hw.__DY_MANOR_MOCK_CURSOR__;
+  }
+  return { msgId: -1, swipeId: 0, isUser: false, key: '-1:0' };
 }
 
+export function getLatestMessageId() {
+  return getLatestFloorCursor().msgId;
+}
+
+function isValidStatContainer(vars) {
+  return Boolean(vars && typeof vars === 'object' && vars.stat_data && typeof vars.stat_data === 'object');
+}
+
+function hasPopulatedHero(vars) {
+  return Boolean(isValidStatContainer(vars) && vars.stat_data.主角 && typeof vars.stat_data.主角 === 'object');
+}
+
+/**
+ * 读取最新有效楼层 MVU 数据（魔眼同款防空白回溯：当新消息刚发出或流式生成尚未产出 stat_data.主角 时，
+ * 自动逆序回溯最近一层有效快照，杜绝中途面板闪烁空白或灵石归零）
+ */
 export function readLatestMvuData() {
   const hw = getHostWindow();
-  // 1. 优先 Mvu.getMvuData
+  const ctx = getSTContext();
+
+  // 1. 优先 Mvu.getMvuData 最新消息（须校验含有效主角快照）
   try {
     if (hw.Mvu && typeof hw.Mvu.getMvuData === 'function') {
       const data = hw.Mvu.getMvuData({ type: 'message', message_id: 'latest' });
-      if (data && data.stat_data) return data;
+      if (hasPopulatedHero(data)) return data;
     }
   } catch {}
-  // 2. TavernHelper.getVariables 兜底
+
+  // 2. 逆序回溯 SillyTavern 聊天记录中最近一层含有效 stat_data.主角 的楼层
   try {
-    const th = hw.TavernHelper || hw;
-    if (typeof th.getVariables === 'function') {
-      const vars = th.getVariables({ type: 'message', message_id: 'latest' });
-      if (vars && vars.stat_data) return vars;
-    }
-  } catch {}
-  // 3. SillyTavern chat 最新消息 variables 兜底
-  try {
-    const ctx = getSTContext();
     if (Array.isArray(ctx?.chat)) {
+      for (let i = ctx.chat.length - 1; i >= 0; i--) {
+        if (hw.Mvu && typeof hw.Mvu.getMvuData === 'function') {
+          try {
+            const d = hw.Mvu.getMvuData({ type: 'message', message_id: i });
+            if (hasPopulatedHero(d)) return d;
+          } catch {}
+        }
+        const msg = ctx.chat[i];
+        const swipeId = msg?.swipe_id ?? 0;
+        const vars = msg?.variables?.[swipeId] || msg?.variables?.[0];
+        if (hasPopulatedHero(vars)) return vars;
+      }
+      // 若处于开局第 0 层，回退检查任意含 stat_data 的楼层
       for (let i = ctx.chat.length - 1; i >= 0; i--) {
         const msg = ctx.chat[i];
         const swipeId = msg?.swipe_id ?? 0;
         const vars = msg?.variables?.[swipeId] || msg?.variables?.[0];
-        if (vars && vars.stat_data) return vars;
+        if (isValidStatContainer(vars)) return vars;
       }
     }
   } catch {}
-  // 4. 本地预览 mock 兜底
+
+  // 3. TavernHelper.getVariables 兜底（message -> chat）
+  try {
+    const th = hw.TavernHelper || hw;
+    if (typeof th.getVariables === 'function') {
+      const msgVars = th.getVariables({ type: 'message', message_id: 'latest' });
+      if (isValidStatContainer(msgVars)) return msgVars;
+      const chatVars = th.getVariables({ type: 'chat' });
+      if (isValidStatContainer(chatVars)) return chatVars;
+    }
+  } catch {}
+
+  // 4. Mvu chat 级兜底
+  try {
+    if (hw.Mvu && typeof hw.Mvu.getMvuData === 'function') {
+      const chatData = hw.Mvu.getMvuData({ type: 'chat' });
+      if (isValidStatContainer(chatData)) return chatData;
+    }
+  } catch {}
+
+  // 5. 本地预览 / 单元测试 mock 兜底
   try {
     if (hw.__DY_MANOR_MOCK_MVU__) return hw.__DY_MANOR_MOCK_MVU__;
   } catch {}
   return null;
 }
 
+/**
+ * 写入/补齐当前最新 AI 楼层 MVU 数据（仅用于回合收尾核账防漏兜底）
+ */
 export async function mutateMvuData(mutator) {
   const hw = getHostWindow();
   // 1. 优先 Mvu.replaceMvuData
@@ -176,7 +245,24 @@ export async function mutateMvuData(mutator) {
       return { ok: true, data: cloned };
     }
   } catch {}
-  // 3. 本地预览 mock 兜底
+  // 3. 直接同步 ctx.chat 最新消息变量兜底
+  try {
+    const ctx = getSTContext();
+    if (Array.isArray(ctx?.chat) && ctx.chat.length > 0) {
+      const last = ctx.chat[ctx.chat.length - 1];
+      const swipeId = last?.swipe_id ?? 0;
+      const vars = last?.variables?.[swipeId] || last?.variables?.[0];
+      if (vars && vars.stat_data) {
+        const cloned = structuredClone(vars);
+        const res = await mutator(cloned.stat_data, cloned);
+        if (res === false) return { ok: false };
+        last.variables[swipeId] = cloned;
+        if (typeof ctx.saveChat === 'function') await ctx.saveChat();
+        return { ok: true, data: cloned };
+      }
+    }
+  } catch {}
+  // 4. 本地预览 / 单元测试 mock 兜底
   if (hw.__DY_MANOR_MOCK_MVU__?.stat_data) {
     const res = await mutator(hw.__DY_MANOR_MOCK_MVU__.stat_data, hw.__DY_MANOR_MOCK_MVU__);
     if (res === false) return { ok: false };
@@ -221,32 +307,49 @@ export function hasMysticEyeInstalled() {
   );
 }
 
-export function fillOrSendTavernPrompt(text, autoSend = false) {
+/**
+ * 仅在玩家主动点击「✦ 闭关推进本轮」快捷挂机按钮时调用：
+ * 自动发送一条简短闭关推进消息触发下一轮生成，且不破坏玩家输入框里原有的未发草稿。
+ */
+export async function triggerQuickTurnAdvance(actionSummary = '') {
   const hw = getHostWindow();
   const doc = getHostDocument();
-  const msg = String(text || '').trim();
-  if (!msg) return false;
+  const msg = actionSummary
+    ? `【玄天仙庄·洞天庶务】我在随身玄天仙庄中从容处置诸殿事务（${actionSummary}），运转洞天灵脉，静待灵机演化。`
+    : '【玄天仙庄·潜心经营】我在随身玄天仙庄内巡视灵田、温养丹器，静待洞天灵脉流转。';
 
-  if (autoSend) {
-    try {
-      const th = hw.TavernHelper || hw;
-      if (typeof th.triggerSlash === 'function') {
-        th.triggerSlash(`/send ${msg} | /trigger`);
-        return true;
-      }
-    } catch {}
-  }
+  // 1. 优先使用 TavernHelper.triggerSlash（完全不触碰 #send_textarea 原有草稿）
+  try {
+    const th = hw.TavernHelper || hw;
+    if (typeof th.triggerSlash === 'function') {
+      await th.triggerSlash(`/send ${msg} | /trigger`);
+      return true;
+    }
+  } catch {}
 
+  // 2. SillyTavern DOM 发送兜底（若输入框原本有草稿，发送后还原）
   const ta = doc.getElementById('send_textarea');
-  if (ta) {
+  const sendBtn = doc.getElementById('send_but');
+  if (ta && sendBtn) {
+    const prevDraft = ta.value || '';
     ta.value = msg;
     ta.dispatchEvent(new Event('input', { bubbles: true }));
     ta.dispatchEvent(new Event('change', { bubbles: true }));
-    ta.focus();
-    if (autoSend) {
-      const sendBtn = doc.getElementById('send_but');
-      if (sendBtn) sendBtn.click();
+    sendBtn.click();
+    if (prevDraft && prevDraft !== msg) {
+      setTimeout(() => {
+        if (!ta.value) {
+          ta.value = prevDraft;
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }, 120);
     }
+    return true;
+  }
+
+  // 3. 本地测试钩子兜底
+  if (typeof hw.__DY_MANOR_ON_QUICK_ADVANCE__ === 'function') {
+    await hw.__DY_MANOR_ON_QUICK_ADVANCE__(msg);
     return true;
   }
   return false;
@@ -263,7 +366,23 @@ export function showToast(message, type = 'info') {
   console.log(`[玄天仙庄][${type}] ${message}`);
 }
 
-export function subscribeHostEvents(onTurnAdvance, onStateRefresh) {
+/**
+ * 订阅宿主全生命周期事件：
+ * - onBeforeGenerate: 玩家点击发送 / AI 开始生成前（锁定发送前 MVU 快照与瞬态 Prompt）
+ * - onMvuUpdated: MVU 完成新楼层 `<UpdateVariable>` 解析（首选精准结算与对账时机）
+ * - onMessageRendered: AI 消息渲染完毕（用于无 MVU 更新块时的延迟兜底结算）
+ * - onFloorOrStateChanged: 切档、重roll（Swipe）、删楼、编辑消息或立绘更新
+ */
+export function subscribeHostEvents(handlers = {}) {
+  const {
+    onBeforeGenerate,
+    onMvuUpdated,
+    onMessageRendered,
+    onFloorOrStateChanged,
+  } = typeof handlers === 'function'
+    ? { onMessageRendered: handlers, onFloorOrStateChanged: arguments[1] }
+    : handlers;
+
   const stops = [];
   const hw = getHostWindow();
   const ctx = getSTContext();
@@ -273,34 +392,66 @@ export function subscribeHostEvents(onTurnAdvance, onStateRefresh) {
     const es = ctx?.eventSource || hw.eventSource;
     const et = ctx?.eventTypes || hw.event_types;
     if (es && typeof es.on === 'function' && et) {
-      const hRecv = () => { onTurnAdvance?.(); onStateRefresh?.(); };
-      const hChanged = () => { onStateRefresh?.(); };
+      const beforeEvs = [
+        et.MESSAGE_SENT,
+        et.GENERATION_AFTER_COMMANDS,
+        et.GENERATION_STARTED,
+        et.CHAT_COMPLETION_PROMPT_READY,
+      ].filter(Boolean);
+      const uniqueBefore = Array.from(new Set(beforeEvs));
+      const hBefore = () => { try { onBeforeGenerate?.(); } catch {} };
+      uniqueBefore.forEach(ev => {
+        es.on(ev, hBefore);
+        stops.push(() => es.removeListener?.(ev, hBefore));
+      });
+
       const recvEv = et.CHARACTER_MESSAGE_RENDERED || et.MESSAGE_RECEIVED;
       if (recvEv) {
+        const hRecv = () => {
+          try { onMessageRendered?.(); } catch {}
+        };
         es.on(recvEv, hRecv);
         stops.push(() => es.removeListener?.(recvEv, hRecv));
       }
-      [et.CHAT_CHANGED, et.MESSAGE_EDITED, et.MESSAGE_SWIPED, et.MESSAGE_DELETED].filter(Boolean).forEach(ev => {
+
+      const changeEvs = [
+        et.CHAT_CHANGED,
+        et.MESSAGE_EDITED,
+        et.MESSAGE_SWIPED,
+        et.MESSAGE_DELETED,
+      ].filter(Boolean);
+      const hChanged = (payload) => {
+        try { onFloorOrStateChanged?.(payload); } catch {}
+      };
+      Array.from(new Set(changeEvs)).forEach(ev => {
         es.on(ev, hChanged);
         stops.push(() => es.removeListener?.(ev, hChanged));
       });
     }
   } catch {}
 
-  // 2. TavernHelper eventOn (MVU_VARIABLE_UPDATE_ENDED)
+  // 2. TavernHelper / Mvu 事件监听（捕获 MVU 变量解析完成）
   try {
     const evOn = hw.eventOn || hw.TavernHelper?.eventOn;
     if (typeof evOn === 'function') {
-      const hMvu = () => { onStateRefresh?.(); };
-      const s1 = evOn('mvu_variable_update_ended', hMvu);
-      if (s1 && typeof s1.stop === 'function') stops.push(() => s1.stop());
-      else if (typeof s1 === 'function') stops.push(s1);
+      const mvuEventNames = new Set(['mvu_variable_update_ended']);
+      const mvuConst = hw.Mvu?.events?.VARIABLE_UPDATE_ENDED;
+      if (typeof mvuConst === 'string' && mvuConst) mvuEventNames.add(mvuConst);
+
+      const hMvu = () => {
+        try { onMvuUpdated?.(); } catch {}
+      };
+      for (const evName of mvuEventNames) {
+        const sub = evOn(evName, hMvu);
+        if (sub && typeof sub.stop === 'function') stops.push(() => sub.stop());
+        else if (typeof sub === 'function') stops.push(sub);
+      }
     }
   } catch {}
 
   // 3. 监听道渊工坊 MOD / 状态栏立绘更新广播事件
   try {
-    const onImgChanged = () => { onStateRefresh?.(); };
+    const onImgChanged = () => { try { onFloorOrStateChanged?.(); } catch {} };
     hw.addEventListener('daoyuan_portraits_changed', onImgChanged);
     hw.addEventListener('daoyuan_images_changed', onImgChanged);
     stops.push(() => {
