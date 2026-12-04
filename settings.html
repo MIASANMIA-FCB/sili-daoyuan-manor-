@@ -1,48 +1,23 @@
 <div id="dy-manor-ext-settings-root" class="dy-manor-settings-root">
   <div class="inline-drawer">
-    <div class="inline-drawer-toggle inline-drawer-header">
-      <b>玄天仙庄 · 真种田流拓展</b>
-      <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
-    </div>
+    <div class="inline-drawer-toggle inline-drawer-header"><b>道渊 · 玄天仙庄</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
     <div class="inline-drawer-content">
-      <div class="dy-ms-section">
-        <div class="dy-ms-row">
-          <label for="dy-manor-theme-select">新中式器物主题</label>
-          <select id="dy-manor-theme-select" class="text_pole">
-            <option value="pine-gold">青黛鎏金（默认）</option>
-            <option value="obsidian-gold">玄墨暗金</option>
-            <option value="jade-celestial">瑶池青玉</option>
-            <option value="crimson-lotus">绛紫丹霞</option>
-          </select>
+      <section class="dy-ms-book" aria-label="仙庄设置">
+        <header><small>玄天界　／　洞府手札</small><h3>仙庄设置</h3><p>本轮操作先记入玉简，随下一轮正文结算。</p></header>
+        <fieldset><legend>洞府入口</legend>
+          <label><input type="checkbox" id="dy-manor-only-daoyuan" checked><span>仅在《道渊》角色卡中显示悬浮球</span></label>
+          <label><input type="checkbox" id="dy-manor-allow-acquired" checked><span>允许后天辟界<small>无「真·种田流」时可预存 10 上品灵石开辟洞府。未开辟前不注入仙庄提示词。</small></span></label>
+          <label><input type="checkbox" id="dy-manor-force-show"><span>在其他角色卡中强制显示<small>供调试时使用</small></span></label>
+        </fieldset>
+        <fieldset><legend>本轮预存</legend><label><input type="checkbox" id="dy-manor-auto-send" checked><span>显示「闭关推进本轮」快捷按钮</span></label></fieldset>
+        <div class="dy-ms-actions">
+          <button type="button" id="dy-manor-open-btn" class="menu_button">打开仙庄</button>
+          <button type="button" id="dy-manor-sync-portraits-btn" class="menu_button">同步立绘库</button>
+          <button type="button" id="dy-manor-export-btn" class="menu_button">导出存档 JSON</button>
+          <button type="button" id="dy-manor-import-btn" class="menu_button">导入存档 JSON</button>
+          <input type="file" hidden id="dy-manor-import-file" accept=".json,application/json">
         </div>
-
-        <label class="checkbox_label dy-ms-check">
-          <input type="checkbox" id="dy-manor-only-daoyuan" checked />
-          <span>仅在《道渊》角色卡且拥有「真·种田流」气运时显示悬浮窗</span>
-        </label>
-
-        <label class="checkbox_label dy-ms-check">
-          <input type="checkbox" id="dy-manor-force-show" />
-          <span>调试模式：无气运也强制显示玄天仙庄悬浮球</span>
-        </label>
-
-        <label class="checkbox_label dy-ms-check">
-          <input type="checkbox" id="dy-manor-auto-send" checked />
-          <span>在预存栏显示「闭关推进本轮」快捷挂机按钮（日常操作均走预存随下轮正文同步，不占用输入框）</span>
-        </label>
-      </div>
-
-      <div class="dy-ms-actions">
-        <button type="button" id="dy-manor-open-btn" class="menu_button">打开玄天仙庄面板</button>
-        <button type="button" id="dy-manor-sync-portraits-btn" class="menu_button">同步道渊立绘库</button>
-        <button type="button" id="dy-manor-export-btn" class="menu_button">导出存档 JSON</button>
-        <button type="button" id="dy-manor-import-btn" class="menu_button">导入存档 JSON</button>
-        <input type="file" id="dy-manor-import-file" accept=".json,application/json" style="display:none;" />
-      </div>
-
-      <div class="dy-ms-hint">
-        适配《道渊》玄天界「真·种田流」气运，全量操作预存随下一轮正文双向同步 MVU。
-      </div>
+      </section>
     </div>
   </div>
 </div>

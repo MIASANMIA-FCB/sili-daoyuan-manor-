@@ -1,48 +1,15 @@
-/* 玄天仙庄 · 扩展设置页局部样式（悬浮窗主体全部隔离于 Shadow DOM 内） */
-#dy-manor-ext-settings-root .dy-ms-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-#dy-manor-ext-settings-root .dy-ms-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-#dy-manor-ext-settings-root .dy-ms-row label {
-  font-size: 12.5px;
-  white-space: nowrap;
-}
-
-#dy-manor-ext-settings-root .dy-ms-row select {
-  flex: 1;
-  max-width: 220px;
-}
-
-#dy-manor-ext-settings-root .dy-ms-check {
-  font-size: 12.5px;
-  gap: 8px;
-}
-
-#dy-manor-ext-settings-root .dy-ms-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-#dy-manor-ext-settings-root .dy-ms-actions .menu_button {
-  flex: 1 1 130px;
-  font-size: 12px;
-}
-
-#dy-manor-ext-settings-root .dy-ms-hint {
-  margin-top: 10px;
-  font-size: 11.5px;
-  line-height: 1.5;
-  opacity: 0.78;
-}
+/* 仅影响酒馆扩展设置抽屉。实际仙庄样式封装在 Shadow DOM。 */
+#dy-manor-ext-settings-root .dy-ms-book{margin:8px 0 14px;padding:16px;color:#f3ebdd;border:1px solid #52625a;border-radius:8px;background:linear-gradient(155deg,#1b393c,#102426 70%);font:14px/1.55 system-ui,sans-serif}
+#dy-manor-ext-settings-root .dy-ms-book header{padding:0 0 10px}
+#dy-manor-ext-settings-root .dy-ms-book header small{color:#ddc18c;letter-spacing:.16em}
+#dy-manor-ext-settings-root .dy-ms-book h3{margin:4px 0;font:600 22px/1.4 "Songti SC","SimSun",serif;letter-spacing:.12em}
+#dy-manor-ext-settings-root .dy-ms-book p{margin:0;color:#c1cfc8}
+#dy-manor-ext-settings-root fieldset{border:0;border-top:1px solid #47615d;padding:4px 0 10px;margin:0;min-width:0}
+#dy-manor-ext-settings-root legend{padding:0 8px 0 0;color:#e0c594;font-size:13px}
+#dy-manor-ext-settings-root label{display:flex;gap:8px;align-items:flex-start;min-height:40px;padding:6px 0;cursor:pointer}
+#dy-manor-ext-settings-root label input{flex:0 0 auto;margin:5px 0 0;accent-color:#93cabb}
+#dy-manor-ext-settings-root label small{display:block;color:#b1c3bf}
+#dy-manor-ext-settings-root .dy-ms-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,125px),1fr));gap:6px}
+#dy-manor-ext-settings-root .dy-ms-actions button{width:100%;min-height:42px;border:1px solid #5c7369;border-radius:5px;background:#203b3c;color:#eceadd;font:inherit;cursor:pointer}
+#dy-manor-ext-settings-root #dy-manor-open-btn{color:#251f13;background:#dfc38b}
+#dy-manor-ext-settings-root button:focus-visible,#dy-manor-ext-settings-root input:focus-visible{outline:2px solid #c4ecdf;outline-offset:2px}

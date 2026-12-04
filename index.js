@@ -1,5 +1,5 @@
 /**
- * 《道渊》玄天仙庄 · 真·种田流（SillyTavern 原生第三方插件入口 v1.3.0）
+ * 《道渊》玄天仙庄 · 真·种田流（SillyTavern 原生第三方插件入口 v1.6.0）
  * - 纯浏览器 ES Modules，无构建步骤，锚定 import.meta.url，完全独立运行
  * - 全量预存待办队列 + 下一轮随正文双向 MVU 同步 + 智能核账防漏补齐
  */
@@ -48,23 +48,23 @@ async function mountExtensionSettings(hud) {
     container.appendChild(rootNode);
 
     const settings = loadSettings();
-    const themeSel = rootNode.querySelector('#dy-manor-theme-select');
     const onlyDy = rootNode.querySelector('#dy-manor-only-daoyuan');
+    const allowAcquired = rootNode.querySelector('#dy-manor-allow-acquired');
     const forceShow = rootNode.querySelector('#dy-manor-force-show');
     const autoSend = rootNode.querySelector('#dy-manor-auto-send');
     const importFile = rootNode.querySelector('#dy-manor-import-file');
 
-    if (themeSel) {
-      themeSel.value = settings.theme;
-      themeSel.addEventListener('change', () => {
-        saveSettings({ theme: themeSel.value });
-        hud.applyTheme(themeSel.value);
-      });
-    }
     if (onlyDy) {
       onlyDy.checked = Boolean(settings.onlyDaoyuan);
       onlyDy.addEventListener('change', () => {
         saveSettings({ onlyDaoyuan: onlyDy.checked });
+        hud.refreshVisibility();
+      });
+    }
+    if (allowAcquired) {
+      allowAcquired.checked = settings.allowAcquiredManor !== false;
+      allowAcquired.addEventListener('change', () => {
+        saveSettings({ allowAcquiredManor: allowAcquired.checked });
         hud.refreshVisibility();
       });
     }
@@ -184,7 +184,7 @@ export async function initDaoyuanManorExtension() {
 
   // 暴露全局 API 供调试或联动查询
   hw.DaoyuanManor = {
-    version: '1.3.0',
+    version: '1.6.0',
     open: () => hud.setOpen(true),
     close: () => hud.setOpen(false),
     refresh: () => hud.render(),
@@ -192,10 +192,6 @@ export async function initDaoyuanManorExtension() {
     clearPending: () => {
       clearAllPendingOps();
       hud.render();
-    },
-    setTheme: (themeKey) => {
-      saveSettings({ theme: themeKey });
-      hud.applyTheme(themeKey);
     },
     getState: () => loadManorState(),
     getProjected: () => projectManorContext(),

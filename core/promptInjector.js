@@ -5,11 +5,13 @@
  * 2. depth:1 瞬态「本轮预存事务与 MVU 同步单」（平时为空 0 Token，仅当有预存操作或加成差值时自动挂载，结算完立即清空）
  */
 
-import { checkFarmingFortune, getHostWindow, getSTContext, isDaoyuanCardActive, readLatestMvuData } from './stHostAdapter.js';
+import { getHostWindow, getSTContext, isDaoyuanCardActive, loadSettings, readLatestMvuData } from './stHostAdapter.js';
 import { buildTurnSyncPrompt, projectManorContext } from './pendingSyncEngine.js';
+import { buildSilentLegacyTagPrompt, collectPendingLegacyAuditBatch } from './legacyTagAuditor.js';
 
 const PROMPT_TAGGING_KEY = 'daoyuan_manor_item_tagging_v1';
 const PROMPT_PENDING_KEY = 'daoyuan_manor_pending_sync_v1';
+const PROMPT_LEGACY_AUDIT_KEY = 'daoyuan_manor_legacy_audit_v1';
 
 const ITEM_TAGGING_INSTRUCTION = `[玄天仙庄物品与百艺功法暗标规则]
 当你在 MVU 变量中向「主角.储物袋」「主角.器物」或「主角.功法」新增条目时，请仅对确属下列用途的条目在「描述」末尾附带唯一一个对应标签（普通兵器、防具、令牌、灵石、成丹、矿石，以及普通战斗/身法/防御功法严禁加标签）：
@@ -34,22 +36,31 @@ function writeExtensionPrompt(key, content, depth = 2) {
 
 export function syncItemTaggingPrompt() {
   const mvu = readLatestMvuData();
-  const fortune = checkFarmingFortune(mvu?.stat_data);
-  const shouldInject = isDaoyuanCardActive() && fortune.hasFortune && !fortune.suppressed;
+  const rawStat = mvu?.stat_data || {};
+  const settings = loadSettings();
+  const projected = projectManorContext(null, rawStat);
+  const cardOk = !settings.onlyDaoyuan || isDaoyuanCardActive();
+  // 先天拥有「真·种田流」气运，或后天已开辟/已预存开辟随身洞府时才打通后台注入；未开辟纯战斗档 0 Token 静默
+  const shouldInject = cardOk && Boolean(projected.accessMode?.isOpened);
 
   writeExtensionPrompt(PROMPT_TAGGING_KEY, shouldInject ? ITEM_TAGGING_INSTRUCTION : '', 2);
 
   if (!shouldInject) {
     writeExtensionPrompt(PROMPT_PENDING_KEY, '', 1);
+    writeExtensionPrompt(PROMPT_LEGACY_AUDIT_KEY, '', 1);
     return;
   }
-
-  const projected = projectManorContext(null, mvu?.stat_data || {});
   const pendingPrompt = buildTurnSyncPrompt(projected);
   writeExtensionPrompt(PROMPT_PENDING_KEY, pendingPrompt, 1);
+
+  // 1A 彻底隐形：后台静默检测旧档未标存量物并按每轮最多 12 件注入 depth:1（绝不触碰输入框/UI横幅/正文）
+  const { batch } = collectPendingLegacyAuditBatch(rawStat, projected.committedState?.legacyTagAudit || {});
+  const silentAuditPrompt = buildSilentLegacyTagPrompt(batch);
+  writeExtensionPrompt(PROMPT_LEGACY_AUDIT_KEY, silentAuditPrompt, 1);
 }
 
 export function clearItemTaggingPrompt() {
   writeExtensionPrompt(PROMPT_TAGGING_KEY, '', 2);
   writeExtensionPrompt(PROMPT_PENDING_KEY, '', 1);
+  writeExtensionPrompt(PROMPT_LEGACY_AUDIT_KEY, '', 1);
 }

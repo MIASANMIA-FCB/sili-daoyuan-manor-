@@ -27,7 +27,10 @@ export const CRAFT_SKILL_LADDER = [
 export const PLOT_NAMES = ['甲号', '乙号', '丙号', '丁号', '戊号', '己号', '庚号', '辛号', '壬号'];
 
 // 灵石统一折算为「中品灵石」单位（1 上品 = 100 中品，1 极品 = 10000 中品）
-export const PLOT_UNLOCK_COSTS = [0, 0, 200, 600, 1500, 4000, 10000, 25000, 100000];
+export const ACQUIRED_MANOR_OPEN_COST_MID = 1000; // 后天开辟随身洞府：10 上品灵石
+export const ACQUIRED_COST_MULTIPLIER = 1.25; // 后天洞府建设/开垦/提纯/催熟灵石消耗倍率
+export const INNATE_FORTUNE_BONUS = { fieldGrowthPct: 15, alchemySuccess: 5, forgeSuccess: 5 };
+export const PLOT_UNLOCK_COSTS = [0, 100, 200, 600, 1500, 4000, 10000, 25000, 100000];
 
 // 单块灵田灵力/肥力提纯（收益大幅强化，升至「仙」品立竿见影！）
 export const PLOT_SPIRIT_LEVELS = [

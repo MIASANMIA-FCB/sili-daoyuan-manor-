@@ -4,14 +4,17 @@
  */
 
 import {
+  ACQUIRED_COST_MULTIPLIER,
   FACILITY_TIER_COSTS,
   HALL_FACILITY_SLOTS,
+  INNATE_FORTUNE_BONUS,
   PLOT_NAMES,
   PLOT_SPIRIT_LEVELS,
   detectItemTier,
   getBuildingTierInfo,
 } from './manorData.js';
 import {
+  checkFarmingFortune,
   getLegacyStateStorageKey,
   getStateStorageKey,
   readJson,
@@ -49,6 +52,7 @@ export function createDefaultState() {
   }
   return {
     version: 5,
+    acquiredOpened: false,
     unlockedCount: 2,
     buildings: { field: 1, alchemy: 1, forge: 1, pets: 1 },
     facilities: createDefaultFacilities(),
@@ -64,6 +68,7 @@ export function createDefaultState() {
     pendingOps: [],
     lastTurnOps: [],
     floorSnapshots: {},
+    legacyTagAudit: {},
   };
 }
 
@@ -96,6 +101,7 @@ export function normalizeState(raw) {
     pendingOps: Array.isArray(raw.pendingOps) ? raw.pendingOps.filter(x => x && typeof x === 'object' && x.type) : [],
     lastTurnOps: Array.isArray(raw.lastTurnOps) ? raw.lastTurnOps.filter(x => x && typeof x === 'object' && x.type) : [],
     floorSnapshots: raw.floorSnapshots && typeof raw.floorSnapshots === 'object' ? { ...raw.floorSnapshots } : {},
+    legacyTagAudit: raw.legacyTagAudit && typeof raw.legacyTagAudit === 'object' ? { ...raw.legacyTagAudit } : {},
   };
 
   if (raw.facilities && typeof raw.facilities === 'object') {
@@ -113,7 +119,21 @@ export function normalizeState(raw) {
       }
     }
   }
-  st.unlockedCount = Math.max(2, Math.min(9, Number(st.unlockedCount) || 2));
+  // 老存档兼容：已有任何建设/种植/升级进度则自动视为已开辟，免重复扣灵石
+  if (raw.acquiredOpened === undefined) {
+    const hasLegacyProgress =
+      (Number(raw.unlockedCount) || 0) > 2 ||
+      (Number(raw.totalHarvested) || 0) > 0 ||
+      Object.values(st.buildings).some(lv => lv > 1) ||
+      st.plots.some(p => Boolean(p.herb) || (p.spiritLv || 1) > 1) ||
+      Object.values(st.facilities).some(hall =>
+        Object.values(hall).some(s => (s.tier || 1) > 1 || Boolean(s.equipped))
+      );
+    st.acquiredOpened = hasLegacyProgress;
+  } else {
+    st.acquiredOpened = Boolean(raw.acquiredOpened);
+  }
+  st.unlockedCount = Math.max(1, Math.min(9, Number(st.unlockedCount) || 2));
 
   // 裁剪过旧的楼层快照，保持 localStorage 轻量
   const snapKeys = Object.keys(st.floorSnapshots)
@@ -150,25 +170,32 @@ export function saveManorState(state) {
 
 export function extractCompactSnapshot(state) {
   return {
+    acquiredOpened: Boolean(state.acquiredOpened),
     unlockedCount: state.unlockedCount,
     buildings: structuredClone(state.buildings),
     facilities: structuredClone(state.facilities),
     plots: structuredClone(state.plots),
     stationedPets: structuredClone(state.stationedPets),
     totalHarvested: state.totalHarvested || 0,
+    pendingOps: structuredClone(state.pendingOps || []),
     syncedMvuBuffs: structuredClone(state.syncedMvuBuffs),
+    legacyTagAudit: structuredClone(state.legacyTagAudit || {}),
   };
 }
 
 export function applyCompactSnapshot(state, snap) {
   if (!snap || typeof snap !== 'object') return state;
+  state.acquiredOpened = snap.acquiredOpened !== undefined ? Boolean(snap.acquiredOpened) : state.acquiredOpened;
   state.unlockedCount = snap.unlockedCount ?? state.unlockedCount;
   state.buildings = structuredClone(snap.buildings || state.buildings);
   state.facilities = structuredClone(snap.facilities || state.facilities);
   state.plots = structuredClone(snap.plots || state.plots);
   state.stationedPets = structuredClone(snap.stationedPets || []);
   state.totalHarvested = snap.totalHarvested ?? state.totalHarvested;
+  // v1.5 及更早的快照没有队列字段，仍使用原有的重 Roll 兜底逻辑。
+  if (Array.isArray(snap.pendingOps)) state.pendingOps = structuredClone(snap.pendingOps);
   state.syncedMvuBuffs = structuredClone(snap.syncedMvuBuffs || { alchemySuccess: 0, forgeSuccess: 0 });
+  state.legacyTagAudit = structuredClone(snap.legacyTagAudit || {});
   return state;
 }
 
@@ -179,6 +206,38 @@ export function exportManorStateJson() {
 export function importManorStateJson(jsonStr) {
   const parsed = JSON.parse(jsonStr);
   return saveManorState(parsed);
+}
+
+/**
+ * 解析当前存档的仙庄归属模式：
+ * - innate：天生拥有「真·种田流」气运（且未受压制），享先天福地加成与 1.0x 标准造价
+ * - acquired：无气运但已耗费 10 上品灵石后天开辟随身洞府，享全部五殿玩法（造价 1.25x，初始 1 亩灵田）
+ * - locked：无气运且尚未开辟，进入「芥子辟界」引导页且后台 0 Token 静默
+ */
+export function resolveManorAccessMode(state, statData) {
+  const fortune = checkFarmingFortune(statData);
+  const isInnate = Boolean(fortune.hasFortune && !fortune.suppressed);
+  const isAcquiredOpened = Boolean(state?.acquiredOpened);
+  const isOpened = isInnate || isAcquiredOpened;
+  const mode = isInnate ? 'innate' : isOpened ? 'acquired' : 'locked';
+  const costMultiplier = isInnate ? 1.0 : ACQUIRED_COST_MULTIPLIER;
+  return {
+    mode,
+    isInnate,
+    isAcquired: !isInnate && isOpened,
+    isOpened,
+    fortune,
+    costMultiplier,
+    badgeLabel: isInnate ? '先天仙庄 · 真种田流' : isOpened ? '后天随身洞府' : '芥子辟界 · 未开辟',
+    shortName: isInnate ? '玄天仙庄' : '随身洞府',
+    narrativeVenue: isInnate ? '随身「玄天仙庄」' : '后天开辟的随身芥子洞府',
+  };
+}
+
+export function applyManorCostMultiplier(rawCostMid, costMultiplier = 1) {
+  const raw = Math.max(0, Number(rawCostMid) || 0);
+  if (raw === 0) return 0;
+  return Math.max(1, Math.round(raw * (Number(costMultiplier) || 1)));
 }
 
 export function getManorResonanceLevel(state) {
@@ -283,9 +342,13 @@ export function sanitizeMissingEquippedItems(state, statData) {
  */
 export function computeManorBonuses(state, statData) {
   const hero = statData?.主角 || {};
+  const accessMode = resolveManorAccessMode(state, statData);
   const root = analyzeSpiritRoot(hero);
   const gongfa = analyzeSpecializedGongfa(hero);
   const manorLv = getManorResonanceLevel(state);
+  const innateFieldGrowth = accessMode.isInnate ? INNATE_FORTUNE_BONUS.fieldGrowthPct : 0;
+  const innateAlchSuccess = accessMode.isInnate ? INNATE_FORTUNE_BONUS.alchemySuccess : 0;
+  const innateForgeSuccess = accessMode.isInnate ? INNATE_FORTUNE_BONUS.forgeSuccess : 0;
 
   const fLv = state.buildings.field || 1;
   const aLv = state.buildings.alchemy || 1;
@@ -307,18 +370,20 @@ export function computeManorBonuses(state, statData) {
   const bAccelDiscount = [0, 0, 0, 15, 30, 45][fLv] || 0;
 
   const gfField = gongfa.active.field?.values || {};
+  const facFieldGrowth = (fTier('field', 'soil') - 1) * 4;
+  const facFieldMutate = (fTier('field', 'array') - 1) * 2 + (fTier('field', 'shield') - 1) * 1;
   const fieldGrowthBase =
     bFieldGrowth +
     manorBonusPct +
     manorGlobalGongfa +
-    (fTier('field', 'soil') - 1) * 4 +
+    facFieldGrowth +
     root.bonuses.growthPct +
-    (gfField.growthPct || 0);
+    (gfField.growthPct || 0) +
+    innateFieldGrowth;
   const fieldMutatePct =
     bFieldMutate +
     manorMutateBonus +
-    (fTier('field', 'array') - 1) * 2 +
-    (fTier('field', 'shield') - 1) * 1 +
+    facFieldMutate +
     root.bonuses.mutatePct +
     (gfField.mutatePct || 0);
   const fieldYieldBonusPct =
@@ -334,16 +399,21 @@ export function computeManorBonuses(state, statData) {
   const bAlchQuality = [0, 0, 10, 22, 38, 60][aLv] || 0;
   const bAlchDoublePill = [0, 0, 0, 15, 30, 50][aLv] || 0;
   const gfAlch = gongfa.active.alchemy?.values || {};
+  const facAlchSuccess = Math.round(
+    (fTier('alchemy', 'cauldron') - 1) * 1.5 +
+    (fTier('alchemy', 'fire') - 1) * 1.5 +
+    (fTier('alchemy', 'cabinet') - 1) * 0.5
+  );
+  const manorAlchGongfa = Math.round(manorGlobalGongfa * 0.25);
 
   const alchemySuccessBonus = Math.round(
     bAlchSuccess +
     manorCraftSuccess +
-    Math.round(manorGlobalGongfa * 0.25) +
-    (fTier('alchemy', 'cauldron') - 1) * 1.5 +
-    (fTier('alchemy', 'fire') - 1) * 1.5 +
-    (fTier('alchemy', 'cabinet') - 1) * 0.5 +
+    facAlchSuccess +
     root.bonuses.alchemySuccess +
-    (gfAlch.successPct || 0)
+    (gfAlch.successPct || 0) +
+    manorAlchGongfa +
+    innateAlchSuccess
   );
   const alchemyQualityPct = Math.round(
     bAlchQuality +
@@ -360,22 +430,27 @@ export function computeManorBonuses(state, statData) {
   const bForgeRepair = [0, 1, 3, 6, 10, 16][fgLv] || 1;
   const bForgeProtectMat = [0, 0, 0, 20, 40, 55][fgLv] || 0;
   const gfForge = gongfa.active.forge?.values || {};
+  const facForgeSuccess = Math.round(
+    (fTier('forge', 'anvil') - 1) * 1.5 +
+    (fTier('forge', 'flame') - 1) * 1.5 +
+    (fTier('forge', 'hammer') - 1) * 1 +
+    (fTier('forge', 'thunder') - 1) * 0.5
+  );
+  const manorForgeGongfa = Math.round(manorGlobalGongfa * 0.25);
 
   const forgeSuccessBonus = Math.round(
     bForgeSuccess +
     manorCraftSuccess +
-    Math.round(manorGlobalGongfa * 0.25) +
-    (fTier('forge', 'anvil') - 1) * 1.5 +
-    (fTier('forge', 'flame') - 1) * 1.5 +
-    (fTier('forge', 'hammer') - 1) * 1 +
-    (fTier('forge', 'thunder') - 1) * 0.5 +
+    facForgeSuccess +
     root.bonuses.forgeSuccess +
-    (gfForge.successPct || 0)
+    (gfForge.successPct || 0) +
+    manorForgeGongfa +
+    innateForgeSuccess
   );
   const forgeRepairPerTurn =
     bForgeRepair +
     (fTier('forge', 'nourish') - 1) * 1 +
-    Math.floor(root.bonuses.nourishBoostPct / 15) +
+    (root.bonuses.forgeRepairBonus || 0) +
     (gfForge.repairPerTurn || 0);
   const forgeProtectMatChance = Math.min(85, bForgeProtectMat + (gfForge.protectMatChance || 0));
 
@@ -396,7 +471,50 @@ export function computeManorBonuses(state, statData) {
   const petTurnGrowth = (pLv >= 3 ? pLv - 1 : 0) + (gfPets.turnGrowth || 0);
   const petTurnFavor = (pLv >= 4 ? 1 : 0) + (gfPets.turnFavor || 0);
 
+  const heroMpFeedPerTurn = ([0, 0, 5, 10, 18, 30][manorLv] || 0) + (gongfa.active.manor?.values?.heroFeedBonus || 0);
+  const heroExpFeedPerTurn = [0, 0, 0, 2, 4, 8][manorLv] || 0;
+
+  const breakdown = {
+    alchemy: {
+      building: bAlchSuccess,
+      resonance: manorCraftSuccess,
+      facilities: facAlchSuccess,
+      root: root.bonuses.alchemySuccess,
+      gongfa: (gfAlch.successPct || 0) + manorAlchGongfa,
+      innate: innateAlchSuccess,
+    },
+    forge: {
+      building: bForgeSuccess,
+      resonance: manorCraftSuccess,
+      facilities: facForgeSuccess,
+      root: root.bonuses.forgeSuccess,
+      gongfa: (gfForge.successPct || 0) + manorForgeGongfa,
+      innate: innateForgeSuccess,
+    },
+    fieldGrowth: {
+      building: bFieldGrowth,
+      resonance: manorBonusPct,
+      facilities: facFieldGrowth,
+      root: root.bonuses.growthPct,
+      gongfa: (gfField.growthPct || 0) + manorGlobalGongfa,
+      pets: petSpeedBonusPct,
+      innate: innateFieldGrowth,
+    },
+    fieldMutate: {
+      building: bFieldMutate,
+      resonance: manorMutateBonus,
+      facilities: facFieldMutate,
+      root: root.bonuses.mutatePct,
+      gongfa: gfField.mutatePct || 0,
+    },
+  };
+
   return {
+    accessMode,
+    costMultiplier: accessMode.costMultiplier,
+    innateFieldGrowth,
+    innateAlchSuccess,
+    innateForgeSuccess,
     root,
     gongfa,
     manorLv,
@@ -419,6 +537,9 @@ export function computeManorBonuses(state, statData) {
     petFeedBoostPct,
     petTurnGrowth,
     petTurnFavor,
+    heroMpFeedPerTurn,
+    heroExpFeedPerTurn,
+    breakdown,
   };
 }
 

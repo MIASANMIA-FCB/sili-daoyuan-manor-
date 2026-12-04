@@ -30,3 +30,15 @@ export function getHerbImageUrl(herbKey = 'grass') {
   const file = HERB_FILES[herbKey] || HERB_FILES.grass;
   return `${ASSETS_BASE}${file}`;
 }
+
+// v1.6.0 独立美术；四殿各级插画仍由 getHallImageUrl 读取。
+const HALL_ART = new Set(['field', 'alchemy', 'forge', 'pets', 'gift']);
+export function getRitualImageUrl() {
+  return `${ASSETS_BASE}jade-gate.webp`;
+}
+export function getHomeArtUrl(id = 'hero') {
+  return `${ASSETS_BASE}${id === 'hero' ? 'mountain-scroll' : HALL_ART.has(id) ? 'vignette-' + id : 'vignette-compass'}.webp`;
+}
+export function getSealIconUrl(id = 'orb') {
+  return `${ASSETS_BASE}seal-${HALL_ART.has(id) || id === 'hero' ? id : 'orb'}.svg`;
+}

@@ -11,8 +11,8 @@ const STATE_PREFIX_V4 = 'daoyuan_manor_save_v4:';
 const LAYOUT_KEY = 'daoyuan_manor_layout_v5';
 
 export const DEFAULT_SETTINGS = {
-  theme: 'pine-gold',
   onlyDaoyuan: true,
+  allowAcquiredManor: true, // v1.5.0：允许无「真·种田流」气运角色耗费灵石后天开辟随身洞府
   forceShow: false,
   autoSend: true, // v1.3.0 映射为「显示闭关推进本轮快捷按钮」
 };
@@ -61,7 +61,9 @@ export function writeJson(key, val) {
 }
 
 export function loadSettings() {
-  return { ...DEFAULT_SETTINGS, ...(readJson(SETTINGS_KEY, {}) || {}) };
+  // 老存档保留原样，读取时忽略已停用的配色选择。
+  const { theme: _retiredTheme, ...settings } = readJson(SETTINGS_KEY, {}) || {};
+  return { ...DEFAULT_SETTINGS, ...settings };
 }
 
 export function saveSettings(patch) {

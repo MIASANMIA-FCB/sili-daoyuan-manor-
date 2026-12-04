@@ -1,9 +1,4 @@
-/**
- * 五大殿宇核心功能页签 (v1.3.0)
- * - 全部交互均对接预存待办队列，按投影后的可用库存与目标 MVU 成功率实时展示
- * - 炼丹与炼器对称展示当前阶级、熟练度（满 100 随正文自动升阶清零）与炼制次数
- */
-
+// 玄天仙庄 v1.6.0 · 五殿工作台。视图从预存投影读取，所有写入由 HUD 统一分发。
 import {
   BREAKTHROUGH_RECIPES,
   GIFT_TEMPLATES,
@@ -12,624 +7,443 @@ import {
   PLOT_UNLOCK_COSTS,
   detectHerbTier,
   formatTierLabel,
-  getBuildingTierInfo,
   getHerbAccelerateCost,
 } from '../core/manorData.js';
-import { formatStoneCost, getSlotEffectiveTier } from '../core/manorState.js';
+import { applyManorCostMultiplier, formatStoneCost, getSlotEffectiveTier } from '../core/manorState.js';
 import { getHallRootBadges } from '../core/spiritRootEngine.js';
 import { stripItemTag } from '../core/itemTagParser.js';
 import { isPlantableItem, renderHerbSvg } from './herbIcons.js';
 import { resolveEntityPortrait } from './portraitManager.js';
-import { esc } from './facilityUpgradeView.js';
+import { esc, renderWorkMast, workHeading } from './facilityUpgradeView.js';
 
-function getBagQty(bag, matName) {
-  if (!bag || typeof bag !== 'object') return 0;
-  if (bag[matName]?.数量 > 0) return Number(bag[matName].数量);
-  for (const [k, v] of Object.entries(bag)) {
-    if (Number(v?.数量 || 0) > 0 && (k.includes(matName) || matName.includes(k))) {
-      return Number(v.数量);
-    }
-  }
-  return 0;
+const qtyOf = (obj) => Math.max(0, Number(obj?.数量) || 0);
+const percent = (n) => Math.max(0, Math.min(100, Number(n) || 0));
+// 混合品级只在两种灵石之间换行，避免窄屏将同一品级的数字和名称拆开。
+const costLabel = (cost) =>
+  formatStoneCost(cost)
+    .split(/\s+/)
+    .map((part) => `<span class="mw-unit">${esc(part)}</span>`)
+    .join(' ');
+const formAction = (attrs, text, kind = '', disabled = false) =>
+  `<button type="button" class="mw-action${kind ? ` mw-action-${kind}` : ''}" ${attrs}${disabled ? ' disabled' : ''}>${esc(text)}</button>`;
+const empty = (text) => `<p class="mw-empty">${esc(text)}</p>`;
+const meter = (value, gold = false) =>
+  `<div class="mw-meter${gold ? ' mw-gilt' : ''}" aria-hidden="true"><i style="width:${percent(value)}%"></i></div>`;
+const book = (hall, contents) => `<div class="mw-book mw-${hall}">${contents}</div>`;
+const panel = (inner) => `<section class="mw-panel mw-panel-body">${inner}</section>`;
+const svg = (d, extra = '') =>
+  `<svg class="mw-symbol ${extra}" aria-hidden="true" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const sproutGlyph = svg(
+  '<path d="M20 33V19m0 5C12 24 8 17 9 12c7 0 12 5 11 12Zm0-5C20 10 25 7 32 7c0 7-4 13-12 12ZM8 32c7-5 17-5 24 0"/>',
+);
+const hillGlyph = svg('<path d="m3 30 10-12 5 6L26 12l11 18M8 33h24"/><circle cx="11" cy="10" r="2.5"/>');
+const plotCost = (base, mult, discount) =>
+  Math.max(1, Math.round(applyManorCostMultiplier(base, mult) * (1 - (discount || 0) / 100)));
+const unlockPrice = (idx, b) =>
+  plotCost(PLOT_UNLOCK_COSTS[idx] ?? 10000, b.costMultiplier, b.root.bonuses.unlockDiscountPct);
+function sources(b, hall) {
+  const roots = getHallRootBadges(b.root, hall),
+    gf = b.gongfa?.active?.[hall];
+  if (!roots.length && !gf) return '';
+  return `<div class="mw-affinity">${roots.length ? `<span>灵根 · ${esc(roots.map((r) => r.label).join('、'))}</span>` : ''}${gf ? `<span>功法 · ${esc(gf.grade.label)} ${esc(gf.name)}</span>` : ''}</div>`;
 }
 
-function summarizeEquippedFacilities(state, hallId) {
-  const slots = HALL_FACILITY_SLOTS[hallId] || [];
-  const fac = state.facilities?.[hallId] || {};
-  return slots.map(s => {
-    const st = fac[s.id] || { tier: 1, equipped: null };
-    const tier = getSlotEffectiveTier(st);
-    const isCustom = Boolean(st.equipped?.name);
-    return {
-      slotName: s.slotName,
-      name: isCustom ? st.equipped.name : s.defaultName,
-      tierLabel: formatTierLabel(tier),
-      isCustom,
-      desc: isCustom ? st.equipped.desc : s.defaultDesc,
-    };
-  });
-}
-
-function renderRootTag(bonuses, hallId) {
-  const badges = getHallRootBadges(bonuses.root, hallId);
-  if (!badges.length) return '';
-  return `<span class="hc-tag gold">✦ ${esc(bonuses.root.grade.label)}${esc(badges[0].label)}</span>`;
-}
-
-function renderGongfaTag(bonuses, hallId) {
-  const gf = bonuses.gongfa?.active?.[hallId];
-  if (!gf) return '';
-  return `<span class="hc-tag" style="color:${gf.grade.color};border-color:${gf.grade.border};background:${gf.grade.bg};">☯ ${esc(gf.grade.label)}·${esc(gf.name)}</span>`;
-}
-
-/* ==================== 1. 灵药园：九亩灵田 ==================== */
-export function renderFieldWorkspace(ctx) {
-  const { state, bonuses } = ctx;
-  const plots = state.plots;
-  const readyCount = plots.filter((p, i) => i < state.unlockedCount && p.herb && p.herb.stage >= p.herb.maxStage).length;
-  const bTier = getBuildingTierInfo('field', state.buildings.field);
-
-  const gridHtml = plots
-    .map((p, idx) => {
-      const unlocked = idx < state.unlockedCount;
+export function renderFieldWorkspace({ state, bonuses: b }) {
+  const ripe = state.plots.filter(
+    (p, i) => i < state.unlockedCount && p.herb && p.herb.stage >= p.herb.maxStage,
+  ).length;
+  const plots = state.plots
+    .map((p, i) => {
+      const locked = i >= state.unlockedCount,
+        h = p.herb,
+        next = i === state.unlockedCount;
       const sp = PLOT_SPIRIT_LEVELS[(p.spiritLv || 1) - 1] || PLOT_SPIRIT_LEVELS[0];
-      if (!unlocked) {
-        const nextToUnlock = idx === state.unlockedCount;
-        const rawCost = PLOT_UNLOCK_COSTS[idx] || 10000;
-        const cost = Math.max(1, Math.round(rawCost * (1 - (bonuses.root.bonuses.unlockDiscountPct || 0) / 100)));
-        return `<div class="plot-tile locked" data-open-plot-modal="${idx}">
-          <span class="plot-tl">${p.name}</span>
-          <div style="font-size:17px;opacity:0.65;">🔒</div>
-          <div class="plot-name" style="color:var(--sub);">${nextToUnlock ? '点击预垦' : '未开垦'}</div>
-          <div style="font-size:10px;color:var(--gold);white-space:nowrap;">${formatStoneCost(cost)}</div>
-        </div>`;
-      }
-      if (!p.herb) {
-        return `<div class="plot-tile" data-open-plot-modal="${idx}">
-          <span class="plot-tl">${p.name}${p.pendingNew ? '·新' : ''}</span>
-          <span class="plot-tr" style="color:${sp.color};">灵·${sp.name}</span>
-          <div style="font-size:21px;color:var(--jade);opacity:0.78;">＋</div>
-          <div class="plot-name" style="color:var(--sub);">点击播种</div>
-        </div>`;
-      }
-      const pct = Math.min(100, Math.round((p.herb.stage / p.herb.maxStage) * 100));
-      const ready = p.herb.stage >= p.herb.maxStage;
-      return `<div class="plot-tile ${ready ? 'ready' : ''}" data-open-plot-modal="${idx}">
-        <span class="plot-tl">${p.name}</span>
-        <span class="plot-tr" style="color:${sp.color};">灵·${sp.name}</span>
-        ${renderHerbSvg(p.herb.name, p.herb.desc, ready)}
-        <div class="plot-name">${esc(p.herb.name)}</div>
-        <div class="plot-bar"><div class="plot-bar-fill" style="width:${pct}%;"></div></div>
-        <div style="font-size:10px;color:${ready ? 'var(--gold-hi)' : 'var(--sub)'};white-space:nowrap;">${
-          ready
-            ? p.herb.mutated
-              ? '✦ 变异成熟'
-              : '✦ 可采收'
-            : p.herb.plantedThisTurn
-              ? `⏳ 待种 (0/${p.herb.maxStage}轮)`
-              : `${p.herb.stage}/${p.herb.maxStage}轮`
-        }</div>
-      </div>`;
+      const ready = !locked && h && h.stage >= h.maxStage;
+      const status = locked
+        ? next
+          ? '可开垦'
+          : '未开垦'
+        : !h
+          ? '待播种'
+          : ready
+            ? h.mutated
+              ? '变异成熟'
+              : '可采收'
+            : h.plantedThisTurn
+              ? '本轮待播'
+              : `成长 ${Number(h.stage) || 0}/${Number(h.maxStage) || 0} 轮`;
+      const level = locked ? '荒壤' : `${sp.name}品`;
+      return `<button type="button" class="mw-plot ${locked ? (next ? 'is-next' : 'is-locked') : ready ? 'is-ready' : h ? 'is-grown' : 'is-idle'}" data-open-plot-modal="${i}" aria-label="${esc(`${p.name}灵田，${h && !locked ? h.name + '，' : ''}${status}`)}">
+      <span class="mw-plot-top"><strong>${esc(p.name)}${p.pendingNew ? ' · 新' : ''}</strong><small>${esc(level)}</small></span>
+      <span class="mw-plot-art">${locked ? hillGlyph : h ? renderHerbSvg(h.name, h.desc, ready, 46) : sproutGlyph}</span>
+      <span class="mw-plot-name">${esc(locked ? (next ? '开垦灵田' : '未开垦') : h ? h.name : '播种灵植')}</span>
+      ${!locked && h ? meter((h.stage / Math.max(1, h.maxStage)) * 100, ready) : ''}
+      <span class="mw-plot-status">${locked ? costLabel(unlockPrice(i, b)) : esc(!h ? `生长 ×${sp.growth}` : status)}</span></button>`;
     })
     .join('');
-
-  return `
-    <div class="compact-strip">
-      <span><b>灵药园 · Lv.${state.buildings.field} ${esc(bTier.name)}</b></span>
-      <div class="compact-tags">
-        <span class="hc-tag">已垦 ${state.unlockedCount}/9</span>
-        <span class="hc-tag">生长 +${bonuses.fieldGrowthPct}%</span>
-        <span class="hc-tag">变异 +${bonuses.fieldMutatePct}%</span>
-        ${readyCount > 0 ? `<span class="hc-tag gold">✦ ${readyCount}株成熟</span>` : ''}
-        ${renderRootTag(bonuses, 'field')}
-        ${renderGongfaTag(bonuses, 'field')}
-      </div>
-    </div>
-    <div class="glass-box">
-      <div class="slot-head" style="margin-bottom:8px;">
-        <div>
-          <span class="sec-title">玄天九亩灵田</span>
-          <div class="sec-sub">轻点任意地块即可预存播种 / 催熟 / 提纯 / 采收（随下一轮正文同步落库）</div>
-        </div>
-        ${
-          readyCount > 0
-            ? `<button type="button" class="pill-btn gold" data-harvest-all="1">✦ 一键预存采收 (${readyCount}株)</button>`
-            : ''
-        }
-      </div>
-      <div class="plots-grid">${gridHtml}</div>
-    </div>
-  `;
-}
-
-/* ==================== 灵田点击操作居中弹窗 ==================== */
-export function renderPlotActionModal(ctx, uiState) {
-  const idx = uiState.plotModalId;
-  if (idx === null || idx === undefined || idx < 0 || idx > 8) return '';
-
-  const { stat, state, bonuses } = ctx;
-  const bag = stat?.主角?.储物袋 || {};
-  const plot = state.plots[idx];
-  const unlocked = idx < state.unlockedCount;
-
-  if (!unlocked) {
-    const canUnlockNow = idx === state.unlockedCount;
-    const rawCost = PLOT_UNLOCK_COSTS[idx] || 10000;
-    const cost = Math.max(1, Math.round(rawCost * (1 - (bonuses.root.bonuses.unlockDiscountPct || 0) / 100)));
-    return `
-      <div class="swap-box">
-        <div class="modal-head">
-          <span class="sec-title">${plot.name}灵田 · 荒壤未垦</span>
-          <button type="button" class="t-btn sq" data-close-plot-modal="1">×</button>
-        </div>
-        <div class="sec-sub">预存开垦将冻结对应灵石并立即解锁播种预览，下一轮随正文正式扣除灵石。</div>
-        <div class="btn-row" style="justify-content:flex-end;">
-          ${
-            canUnlockNow
-              ? `<button type="button" class="pill-btn gold" data-unlock-plot="${idx}">✦ 预存开垦${plot.name}灵田 · ${formatStoneCost(cost)}</button>`
-              : `<span class="hc-tag">请先依次开垦 ${state.plots[state.unlockedCount]?.name || ''}灵田</span>`
-          }
-        </div>
-      </div>
-    `;
-  }
-
-  const sp = PLOT_SPIRIT_LEVELS[(plot.spiritLv || 1) - 1] || PLOT_SPIRIT_LEVELS[0];
-  const nextSp = PLOT_SPIRIT_LEVELS[plot.spiritLv || 1] || null;
-  const spCost = nextSp
-    ? Math.max(1, Math.round(nextSp.cost * (1 - (bonuses.root.bonuses.spiritCostDiscountPct || 0) / 100)))
-    : 0;
-
-  if (plot.herb) {
-    const ready = plot.herb.stage >= plot.herb.maxStage;
-    const pct = Math.min(100, Math.round((plot.herb.stage / plot.herb.maxStage) * 100));
-    const hTier = plot.herb.tier || detectHerbTier(plot.herb.name, plot.herb.desc);
-    const rawAccelCost = getHerbAccelerateCost(hTier);
-    const accelCost = Math.max(1, Math.round(rawAccelCost * (1 - (bonuses.fieldAccelDiscountPct || 0) / 100)));
-    return `
-      <div class="swap-box">
-        <div class="modal-head">
-          <span class="sec-title">${plot.name}灵田 · ${esc(plot.herb.name)}</span>
-          <button type="button" class="t-btn sq" data-close-plot-modal="1">×</button>
-        </div>
-        <div style="display:flex;align-items:center;gap:12px;">
-          ${renderHerbSvg(plot.herb.name, plot.herb.desc, ready, 64)}
-          <div style="flex:1;min-width:0;">
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              <span class="hc-tag gold">${formatTierLabel(hTier)}灵植</span>
-              <span class="slot-tier" style="color:${sp.color};border-color:${sp.color};">灵力·${sp.name} (Lv.${sp.lv}/5)</span>
-              ${plot.herb.mutated ? '<span class="hc-tag gold">✦ 变异极品</span>' : ''}
-              ${plot.herb.plantedThisTurn ? '<span class="hc-tag">⏳ 本轮预存播种</span>' : ''}
-            </div>
-            <div class="sec-sub" style="margin-top:4px;">生长进度：${plot.herb.stage} / ${plot.herb.maxStage} 轮（${pct}%）</div>
-            <div class="plot-bar" style="width:100%;margin-top:5px;"><div class="plot-bar-fill" style="width:${pct}%;"></div></div>
-          </div>
-        </div>
-        <div class="btn-row" style="justify-content:space-between;">
-          <div class="btn-row" style="margin-top:0;">
-            ${
-              nextSp
-                ? `<button type="button" class="pill-btn" data-upg-plot-sp="${idx}">预存提纯→${nextSp.name} · ${formatStoneCost(spCost)}</button>`
-                : `<span class="hc-tag gold">灵力·仙品极境</span>`
-            }
-            <button type="button" class="pill-btn danger" data-uproot-plot="${idx}">铲除</button>
-          </div>
-          ${
-            ready
-              ? `<button type="button" class="pill-btn gold" data-harvest-plot="${idx}">✦ 预存采收入袋</button>`
-              : `<button type="button" class="pill-btn gold" data-accel-plot="${idx}">✦ 预存催熟1轮 · ${formatStoneCost(accelCost)}</button>`
-          }
-        </div>
-      </div>
-    `;
-  }
-
-  const plantableItems = Object.entries(bag)
-    .filter(([k, v]) => Number(v?.数量 || 0) > 0 && isPlantableItem(k, v))
-    .filter(([k]) => !uiState.seedSearch || k.includes(uiState.seedSearch));
-
-  return `
-    <div class="swap-box">
-      <div class="modal-head">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span class="sec-title">${plot.name}灵田 · 选择灵植播种</span>
-          <span class="slot-tier" style="color:${sp.color};border-color:${sp.color};">灵力·${sp.name} (×${sp.growth})</span>
-        </div>
-        <button type="button" class="t-btn sq" data-close-plot-modal="1">×</button>
-      </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-        <span class="sec-sub">预扣储物袋原物 1 份，随下一轮正文正式落库播种</span>
-        ${
-          nextSp
-            ? `<button type="button" class="pill-btn" data-upg-plot-sp="${idx}">预存提纯→${nextSp.name} · ${formatStoneCost(spCost)}</button>`
-            : `<span class="hc-tag gold">✦ 灵力·仙品极境</span>`
-        }
-      </div>
-      <input type="text" class="g-input" id="dy-seed-search" style="width:100%;" value="${esc(uiState.seedSearch || '')}" placeholder="搜索袋内可用灵草 / 灵果 / 灵药..." />
-      <div style="display:flex;flex-direction:column;gap:7px;max-height:260px;overflow-y:auto;-webkit-overflow-scrolling:touch;">
-        ${
-          plantableItems.length
-            ? plantableItems
-                .map(([name, obj]) => {
-                  const hTier = detectHerbTier(name, obj.描述);
-                  return `<div class="list-row">
-                    ${renderHerbSvg(name, obj.描述, false, 38)}
-                    <div class="list-row-main">
-                      <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-                        <b style="color:var(--text);font-size:12.5px;">${esc(name)}</b>
-                        <span class="hc-tag gold">${formatTierLabel(hTier)}</span>
-                        <span style="font-size:11px;color:var(--jade-hi);">可用×${obj.数量}</span>
-                      </div>
-                      <div class="list-row-desc">${esc(stripItemTag(obj.描述 || '可种植灵植'))}</div>
-                    </div>
-                    <button type="button" class="pill-btn gold" data-plant-item="${esc(name)}" data-plant-plot="${idx}">预存播种</button>
-                  </div>`;
-                })
-                .join('')
-            : '<div class="empty-box">储物袋中暂无可用的可种植灵植、灵果或药材种子。<br/>（灵石、令牌、法宝、矿石与成丹已自动过滤）</div>'
-        }
-      </div>
-    </div>
-  `;
-}
-
-/* ==================== 2. 炼丹房：丹方开炉 ==================== */
-export function renderAlchemyWorkspace(ctx, uiState) {
-  const { stat, state, bonuses, craftSync } = ctx;
-  const hero = stat?.主角 || {};
-  const alch = hero.炼丹 || {};
-  const bag = hero.储物袋 || {};
-  const bTier = getBuildingTierInfo('alchemy', state.buildings.alchemy);
-
-  const totalRate = craftSync?.alchemy?.targetMvu ?? Math.min(99, Number(alch.成功率 || 0));
-  const deltaAlch = craftSync?.alchemy?.delta || 0;
-  const equippedList = summarizeEquippedFacilities(state, 'alchemy');
-  const selectedRecipeId = uiState.selectedRecipeId || BREAKTHROUGH_RECIPES[0].id;
-  const activeRecipe = BREAKTHROUGH_RECIPES.find(r => r.id === selectedRecipeId) || BREAKTHROUGH_RECIPES[0];
-
-  const recipeCardsHtml = BREAKTHROUGH_RECIPES.map(r => {
-    const mainStatus = r.mainMats.map(m => ({ name: m, qty: getBagQty(bag, m) }));
-    const allMainReady = mainStatus.every(x => x.qty > 0);
-    return `
-      <div class="recipe-card ${r.id === activeRecipe.id ? 'active' : ''}" data-select-recipe="${r.id}">
-        <div class="slot-head">
-          <span class="slot-name">${esc(r.name)}</span>
-          <span class="slot-tier">${formatTierLabel(r.tier)} · ${esc(r.realm)}</span>
-        </div>
-        <div class="mat-list">
-          ${mainStatus
-            .map(m => `<span class="mat-chip ${m.qty > 0 ? 'ok' : 'miss'}">主药·${esc(m.name)} ${m.qty > 0 ? `✓(${m.qty})` : '缺'}</span>`)
-            .join('')}
-        </div>
-        <div class="sec-sub" style="font-size:10.5px;">辅药：${r.auxMats.map(m => `${m}(${getBagQty(bag, m)})`).join('、')}</div>
-        <div style="font-size:10.5px;color:${allMainReady ? 'var(--jade-hi)' : 'var(--muted)'};">
-          ${allMainReady ? '✦ 主药齐备，可预存开炉' : `出处：${esc(r.source)}`}
-        </div>
-      </div>
-    `;
-  }).join('');
-
-  const activeMainReady = activeRecipe.mainMats.every(m => getBagQty(bag, m) > 0);
-  const missingMainList = activeRecipe.mainMats.filter(m => getBagQty(bag, m) <= 0);
-  const bagHerbMaterials = Object.entries(bag).filter(
-    ([k, v]) => Number(v?.数量 || 0) > 0 && (isPlantableItem(k, v) || /(灵乳|灵髓|晶液|露|血|木屑|鳞粉|玄黄)/.test(k)) && !/灵石|仙石|令牌|令$|丹$|丸$/.test(k)
+  return book(
+    'field',
+    renderWorkMast('field', state, [
+      ['已垦', `${state.unlockedCount}/9`],
+      ['生长', `+${b.fieldGrowthPct}%`],
+      ['变异', `+${b.fieldMutatePct}%`],
+    ]) +
+      panel(
+        `<div class="mw-between">${workHeading('壹', '九亩药畦', '点选田块查看灵力、作物与可用操作。')}${ripe ? formAction('data-harvest-all="1"', `一键预存采收 · ${ripe} 株`, 'gold') : ''}</div><div class="mw-plot-grid">${plots}</div>${sources(b, 'field')}`,
+      ),
   );
-  const pickedAlchMats = Array.isArray(uiState.customAlchemyMats) ? uiState.customAlchemyMats.filter(m => Number(bag[m]?.数量 || 0) > 0) : [];
+}
 
-  return `
-    <div class="compact-strip">
-      <span><b>炼丹房 · Lv.${state.buildings.alchemy} ${esc(bTier.name)}</b></span>
-      <div class="compact-tags">
-        <span class="hc-tag gold">综合成功率 ${totalRate}%${deltaAlch !== 0 ? ` (待同步${deltaAlch > 0 ? '+' : ''}${deltaAlch}%)` : ''}</span>
-        <span class="hc-tag">丹纹 +${bonuses.alchemyQualityPct}%</span>
-        ${bonuses.alchemyDoublePillChance > 0 ? `<span class="hc-tag gold">双丹 ${bonuses.alchemyDoublePillChance}%</span>` : ''}
-        <span class="hc-tag">${esc(alch.阶级 || '未入门')} · 熟练${Number(alch.熟练度 || 0)}/100 · ${Number(alch.次数 || 0)}炉</span>
-        ${renderRootTag(bonuses, 'alchemy')}
-        ${renderGongfaTag(bonuses, 'alchemy')}
-      </div>
-    </div>
+function dialog(kind, kicker, title, inner) {
+  const name = kind === 'feed' ? 'feed' : 'plot';
+  return `<section class="swap-box mw-dialog" role="dialog" aria-modal="true" aria-labelledby="mw-${name}-dialog-title">
+    <header class="mw-dialog-head"><div><span class="mw-kicker">${esc(kicker)}</span><h3 id="mw-${name}-dialog-title">${esc(title)}</h3></div>
+    <button type="button" class="mw-close" data-close-${name}-modal="1" aria-label="关闭">×</button></header>
+    <div class="mw-dialog-body">${inner}</div></section>`;
+}
 
-    <div class="glass-box">
-      <div class="slot-head">
-        <div>
-          <div class="sec-title">已选丹方：${esc(activeRecipe.name)}（${formatTierLabel(activeRecipe.tier)}）</div>
-          <div class="sec-sub">${esc(activeRecipe.note)}</div>
-        </div>
-        <button type="button" class="pill-btn gold" data-start-alchemy="${activeRecipe.id}" ${activeMainReady ? '' : 'disabled'}>${
-          activeMainReady ? '✦ 预存开炉炼丹' : `缺主药：${esc(missingMainList.join('、'))}`
-        }</button>
-      </div>
-      <div class="sec-sub" style="margin-top:5px;color:${activeMainReady ? 'var(--jade-hi)' : 'var(--crimson)'};">
-        ${
-          activeMainReady
-            ? '✦ 预扣核心主药（及已有辅药）各 1 份，下一轮随正文开炉并同步 MVU 次数与熟练度（满 100 自动升阶清零）'
-            : `⚠ 储物袋可用库存缺少核心主药「${esc(missingMainList.join('、'))}」，天道法则禁止凭空开炉`
-        }
-      </div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:6px;margin-top:8px;">
-        ${equippedList
-          .slice(0, 2)
-          .map(
-            f => `<div class="list-row" style="flex-direction:column;align-items:flex-start;gap:2px;padding:7px 9px;">
-              <div style="font-size:11.5px;"><b style="color:var(--gold-hi);">${esc(f.slotName)}：${esc(f.name)}</b> <span class="hc-tag gold">${f.tierLabel}</span></div>
-              <div class="list-row-desc">${esc(stripItemTag(f.desc))}</div>
-            </div>`
+function bagRow(name, obj, attrs, label) {
+  const tier = detectHerbTier(name, obj.描述);
+  return `<article class="mw-stock-row">${renderHerbSvg(name, obj.描述, false, 42)}<div><h4>${esc(name)}</h4><span>${formatTierLabel(tier)} · 可用 ${qtyOf(obj)} 份</span><p>${esc(stripItemTag(obj.描述 || ''))}</p></div>${formAction(attrs, label, 'gold')}</article>`;
+}
+
+export function renderPlotActionModal({ stat, state, bonuses: b }, ui) {
+  const i = ui.plotModalId;
+  if (i === null || i === undefined || !state.plots[i]) return '';
+  const p = state.plots[i],
+    bag = stat?.主角?.储物袋 || {};
+  if (i >= state.unlockedCount) {
+    const next = i === state.unlockedCount;
+    return dialog(
+      'plot',
+      '灵药园 · 垦田',
+      `${p.name}灵田`,
+      `<div class="mw-callout">${hillGlyph}<div><h4>荒壤未垦</h4><p>${next ? '预存后可立即播种，灵石随下一轮正文结算。' : `请先开垦${esc(state.plots[state.unlockedCount]?.name || '')}灵田。`}</p></div></div>
+      ${next ? formAction(`data-unlock-plot="${i}"`, `预存开垦 · ${formatStoneCost(unlockPrice(i, b))}`, 'gold') : ''}`,
+    );
+  }
+  const sp = PLOT_SPIRIT_LEVELS[(p.spiritLv || 1) - 1] || PLOT_SPIRIT_LEVELS[0],
+    next = PLOT_SPIRIT_LEVELS[p.spiritLv || 1];
+  const refine = next
+    ? formAction(
+        `data-upg-plot-sp="${i}"`,
+        `提纯至${next.name}品 · ${formatStoneCost(plotCost(next.cost, b.costMultiplier, b.root.bonuses.spiritCostDiscountPct))}`,
+      )
+    : '<span class="mw-origin">灵力已至仙品</span>';
+  const h = p.herb;
+  if (h) {
+    const ready = h.stage >= h.maxStage,
+      tier = h.tier || detectHerbTier(h.name, h.desc);
+    return dialog(
+      'plot',
+      `${p.name}药畦 · ${sp.name}品灵壤`,
+      h.name,
+      `<div class="mw-callout">${renderHerbSvg(h.name, h.desc, ready, 64)}
+      <div><h4>${formatTierLabel(tier)}灵植${h.mutated ? ' · 变异极品' : ''}</h4><p>${h.plantedThisTurn ? '本轮预存播种 · ' : ''}生长 ${Number(h.stage) || 0} / ${Number(h.maxStage) || 0} 轮 · 地力 Lv.${sp.lv}/5</p>${meter((h.stage / Math.max(1, h.maxStage)) * 100, ready)}</div></div>
+      <div class="mw-actions">${ready ? formAction(`data-harvest-plot="${i}"`, '预存采收入袋', 'gold') : formAction(`data-accel-plot="${i}"`, `预存催熟一轮 · ${formatStoneCost(plotCost(getHerbAccelerateCost(tier), b.costMultiplier, b.fieldAccelDiscountPct))}`, 'gold')}
+      ${refine}${formAction(`data-uproot-plot="${i}"`, '预存铲除', 'warn')}</div>`,
+    );
+  }
+  const items = Object.entries(bag).filter(([k, v]) => qtyOf(v) > 0 && isPlantableItem(k, v));
+  const shown = items.filter(([k]) => !ui.seedSearch || k.includes(ui.seedSearch));
+  return dialog(
+    'plot',
+    `${p.name}药畦 · ${sp.name}品灵壤`,
+    '选择灵植播种',
+    `<div class="mw-between"><p>灵力倍率 ×${sp.growth}。每次预扣袋内原物一份。</p>${refine}</div>
+    <label class="mw-input"><span>检索灵植</span><input type="search" id="dy-seed-search" value="${esc(ui.seedSearch || '')}" autocomplete="off" placeholder="输入草木名称" /></label>
+    <div class="mw-stock-list">${
+      shown.length
+        ? shown
+            .map(([k, v]) => bagRow(k, v, `data-plant-item="${esc(k)}" data-plant-plot="${i}"`, '预存播种'))
+            .join('')
+        : empty(
+            items.length ? '没有找到相符的灵植，请换一个名称。' : '储物袋里还没有可种植的灵草、灵果或种子。',
           )
-          .join('')}
-      </div>
-      <hr style="border:0;border-top:1px solid rgba(255,255,255,0.08);margin:10px 0;"/>
-      <div class="sec-sub">自由炼丹（勾选储物袋真实可用药材，预存开炉随下一轮正文结算）：</div>
-      <div class="mat-pick-grid">
-        ${
-          bagHerbMaterials.length
-            ? bagHerbMaterials
-                .map(([k, v]) => {
-                  const on = pickedAlchMats.includes(k);
-                  return `<button type="button" class="mat-pick-btn ${on ? 'on' : ''}" data-toggle-alch-mat="${esc(k)}">${on ? '✓ ' : ''}${esc(k)} ×${v.数量}</button>`;
-                })
-                .join('')
-            : '<span class="sec-sub" style="color:var(--muted);">储物袋暂无可用于炼丹的真实灵药材料</span>'
-        }
-      </div>
-      <div style="display:flex;gap:7px;margin-top:8px;flex-wrap:wrap;">
-        <input type="text" class="g-input" id="dy-custom-pill-name" style="flex:1;min-width:150px;" value="${esc(uiState.customPillName || '')}" placeholder="输入欲炼丹药名（如：培元丹）" />
-        <button type="button" class="pill-btn gold" data-start-custom-alchemy="1" ${pickedAlchMats.length ? '' : 'disabled'}>✦ 预存自由开炉 (${pickedAlchMats.length}味)</button>
-      </div>
-    </div>
-
-    <div class="glass-box">
-      <div class="sec-title" style="margin-bottom:8px;">玄天界突破丹方速选（一阶 ~ 八阶）</div>
-      <div class="recipe-grid">${recipeCardsHtml}</div>
-    </div>
-  `;
-}
-
-/* ==================== 3. 炼器房：锻器温养 ==================== */
-export function renderForgeWorkspace(ctx, uiState) {
-  const { stat, state, bonuses, craftSync } = ctx;
-  const hero = stat?.主角 || {};
-  const forge = hero.炼器 || {};
-  const artifacts = hero.器物 || {};
-  const bTier = getBuildingTierInfo('forge', state.buildings.forge);
-
-  const totalRate = craftSync?.forge?.targetMvu ?? Math.min(99, Number(forge.成功率 || 0));
-  const deltaForge = craftSync?.forge?.delta || 0;
-
-  const artRows = Object.entries(artifacts).map(([name, obj]) => {
-    const wear = Math.max(0, Math.min(100, Number(obj?.损耗度 || 0)));
-    return `<div class="list-row">
-      <div class="list-row-main">
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <b style="color:var(--gold-hi);">${esc(name)}</b>
-          <span class="hc-tag gold">${esc(obj?.等级 || '法器')}</span>
-          <span style="font-size:10.5px;color:${wear > 30 ? 'var(--crimson)' : 'var(--jade-hi)'};">损耗 ${wear}%</span>
-        </div>
-        <div class="list-row-desc">${esc(stripItemTag(obj?.描述 || '暂无描述'))}</div>
-      </div>
-      <button type="button" class="pill-btn" data-temper-artifact="${esc(name)}">预存温养</button>
-    </div>`;
-  });
-
-  const bag = hero.储物袋 || {};
-  const bagForgeMaterials = Object.entries(bag).filter(
-    ([k, v]) => Number(v?.数量 || 0) > 0 && !/灵石|仙石|令牌|腰牌|玉牌|令$|丹$|丸$|散$|功法|秘籍|玉简|储物/.test(k)
+    }</div>`,
   );
-  const pickedForgeMats = Array.isArray(uiState.forgeSelectedMats) ? uiState.forgeSelectedMats.filter(m => Number(bag[m]?.数量 || 0) > 0) : [];
-
-  return `
-    <div class="compact-strip">
-      <span><b>炼器房 · Lv.${state.buildings.forge} ${esc(bTier.name)}</b></span>
-      <div class="compact-tags">
-        <span class="hc-tag gold">综合成功率 ${totalRate}%${deltaForge !== 0 ? ` (待同步${deltaForge > 0 ? '+' : ''}${deltaForge}%)` : ''}</span>
-        <span class="hc-tag">温养 -${bonuses.forgeRepairPerTurn}%/轮</span>
-        ${bonuses.forgeProtectMatChance > 0 ? `<span class="hc-tag gold">护材 ${bonuses.forgeProtectMatChance}%</span>` : ''}
-        <span class="hc-tag">${esc(forge.阶级 || '未入门')} · 熟练${Number(forge.熟练度 || 0)}/100 · ${Number(forge.次数 || 0)}次</span>
-        ${renderRootTag(bonuses, 'forge')}
-        ${renderGongfaTag(bonuses, 'forge')}
-      </div>
-    </div>
-
-    <div class="glass-box">
-      <div class="sec-title">开炉锻造新器（勾选储物袋真实灵材，预存随下一轮正文锻造同步 MVU）</div>
-      <div class="mat-pick-grid">
-        ${
-          bagForgeMaterials.length
-            ? bagForgeMaterials
-                .map(([k, v]) => {
-                  const on = pickedForgeMats.includes(k);
-                  return `<button type="button" class="mat-pick-btn ${on ? 'on' : ''}" data-toggle-forge-mat="${esc(k)}">${on ? '✓ ' : ''}${esc(k)} ×${v.数量}</button>`;
-                })
-                .join('')
-            : '<span class="sec-sub" style="color:var(--muted);">储物袋暂无可用于锻造的真实灵材，无法凭空开炉</span>'
-        }
-      </div>
-      <div style="display:flex;gap:7px;margin-top:9px;flex-wrap:wrap;">
-        <input type="text" class="g-input" id="dy-forge-name" style="flex:1;min-width:150px;" value="${esc(uiState.forgeTargetName || '')}" placeholder="欲锻造法宝名称（如：青莲灵剑）" />
-        <button type="button" class="pill-btn gold" data-start-forge="1" ${pickedForgeMats.length ? '' : 'disabled'}>✦ 预存开炉锻器 (${pickedForgeMats.length}种)</button>
-      </div>
-    </div>
-
-    <div class="glass-box" style="display:flex;flex-direction:column;gap:8px;">
-      <div class="sec-title">主角器物栏 · 器灵温养（每轮自动修复 + 可预存专精温养）</div>
-      ${artRows.length ? artRows.join('') : '<div class="empty-box">当前器物栏暂无器物。</div>'}
-    </div>
-  `;
+}
+function bagQty(bag, name) {
+  if (qtyOf(bag[name])) return qtyOf(bag[name]);
+  const hit = Object.entries(bag).find(([k, v]) => qtyOf(v) > 0 && (k.includes(name) || name.includes(k)));
+  return hit ? qtyOf(hit[1]) : 0;
 }
 
-/* ==================== 4. 灵宠房：灵宠驻守 ==================== */
-export function renderPetsWorkspace(ctx) {
-  const { stat, state, bonuses } = ctx;
-  const petsObj = stat?.灵宠 && typeof stat.灵宠 === 'object' ? stat.灵宠 : {};
-  const entries = Object.entries(petsObj);
-  const bTier = getBuildingTierInfo('pets', state.buildings.pets);
-
-  const cards = entries.map(([name, obj]) => {
-    const isOn = bonuses.activePets.includes(name);
-    const url = resolveEntityPortrait(name, obj);
-    return `
-      <div class="entity-card ${isOn ? 'on' : ''}">
-        <div style="display:flex;gap:10px;align-items:center;">
-          <div class="portrait-box" data-edit-portrait="${esc(name)}" title="点击自定义立绘">
-            ${url ? `<img src="${esc(url)}" alt="${esc(name)}"/>` : esc(name.slice(0, 1))}
-          </div>
-          <div style="min-width:0;flex:1;">
-            <div style="font-size:14px;font-weight:700;color:var(--gold-hi);">${esc(name)}</div>
-            <div class="sec-sub">${esc(obj?.种族 || '灵兽')} · ${esc(obj?.境界 || '一阶')}</div>
-            <div class="sec-sub">亲密 ${Number(obj?.亲密度 || 0)} · 灵力 ${Number(obj?.灵力 || 0)} · 修为 ${Number(obj?.修为 || 0)}</div>
-          </div>
-        </div>
-        <div class="list-row-desc">${esc(obj?.神通 || obj?.性格 || '随侍左右，助益灵田生长。')}</div>
-        <div class="btn-row">
-          <button type="button" class="pill-btn ${isOn ? 'danger' : 'gold'}" data-toggle-pet="${esc(name)}">${
-            isOn ? '撤回驻守' : '派遣驻守'
-          }</button>
-          <button type="button" class="pill-btn" data-feed-pet="${esc(name)}">预存投喂</button>
-        </div>
-      </div>
-    `;
-  });
-
-  return `
-    <div class="compact-strip">
-      <span><b>灵宠房 · Lv.${state.buildings.pets} ${esc(bTier.name)}</b></span>
-      <div class="compact-tags">
-        <span class="hc-tag gold">驻守 ${bonuses.activePets.length}/${bonuses.maxPetSlots} 席</span>
-        <span class="hc-tag">灵田加速 +${bonuses.petSpeedBonusPct}%</span>
-        ${bonuses.petFeedBoostPct > 0 ? `<span class="hc-tag">投喂 +${bonuses.petFeedBoostPct}%</span>` : ''}
-        ${renderRootTag(bonuses, 'pets')}
-        ${renderGongfaTag(bonuses, 'pets')}
-      </div>
-    </div>
-    <div class="glass-box">
-      ${cards.length ? `<div class="entity-grid">${cards.join('')}</div>` : '<div class="empty-box">当前 MVU 灵宠栏暂无契约灵宠。</div>'}
-    </div>
-  `;
-}
-
-/* ==================== 灵宠预存投喂弹窗 ==================== */
-export function renderPetFeedModal(ctx, uiState) {
-  const petName = uiState.feedPetName;
-  if (!petName) return '';
-  const bag = ctx.stat?.主角?.储物袋 || {};
-  const edible = Object.entries(bag).filter(
-    ([k, v]) => Number(v?.数量 || 0) > 0 && (isPlantableItem(k, v) || /(丹|丸|果|肉|乳|露|灵食|兽粮)/.test(k)) && !/灵石|仙石/.test(k)
+function craftHead(hall, ctx, skill) {
+  const b = ctx.bonuses,
+    isAlch = hall === 'alchemy',
+    sync = ctx.craftSync?.[hall],
+    br = b.breakdown[hall];
+  const rate = sync?.targetMvu ?? Math.min(99, Number(skill.成功率 || 0)),
+    d = sync?.delta || 0;
+  const facts = [
+    [isAlch ? '成丹率' : '成器率', `${rate}%`],
+    isAlch ? ['丹纹', `+${b.alchemyQualityPct}%`] : ['每轮温养', `-${b.forgeRepairPerTurn}%`],
+  ];
+  if (isAlch && b.alchemyDoublePillChance > 0) facts.push(['双丹', `${b.alchemyDoublePillChance}%`]);
+  if (!isAlch && b.forgeProtectMatChance > 0) facts.push(['护材', `${b.forgeProtectMatChance}%`]);
+  const parts = [
+    ['本体', sync?.intrinsicBase || 0],
+    [isAlch ? '丹房' : '器房', br.building],
+    ['共鸣', br.resonance],
+    ['设施', br.facilities],
+    ['灵根', br.root],
+    [isAlch ? '丹诀' : '器典', br.gongfa],
+    ['先天福地', br.innate || 0],
+  ];
+  return (
+    renderWorkMast(hall, ctx.state, facts) +
+    `<div class="mw-skill-ledger"><div class="mw-between"><strong>${esc(skill.阶级 || '未入门')}</strong>
+     <span>熟练 ${Number(skill.熟练度) || 0}/100 <i>·</i> 炼制 ${Number(skill.次数) || 0} 次</span></div>
+     ${meter(skill.熟练度, true)}<p><b>成功率构成</b> ${parts.map(([n, v]) => `${n} ${Number(v) || 0}%`).join(' · ')}${d ? `<strong> · 待同步 ${d > 0 ? '+' : ''}${d}%</strong>` : ''}</p>${sources(b, hall)}</div>`
   );
-  return `
-    <div class="swap-box">
-      <div class="modal-head">
-        <div>
-          <span class="sec-title">预存投喂灵宠 · ${esc(petName)}</span>
-          <div class="sec-sub">选择储物袋可用灵植、灵果或丹药（预扣 1 份），随下一轮正文同步提升亲密、灵力与修为。</div>
-        </div>
-        <button type="button" class="t-btn sq" data-close-feed-modal="1">×</button>
-      </div>
-      <div class="swap-list">
-        ${
-          edible.length
-            ? edible
-                .map(([name, obj]) => {
-                  const tier = detectHerbTier(name, obj.描述);
-                  return `<div class="list-row">
-                    ${renderHerbSvg(name, obj.描述, false, 36)}
-                    <div class="list-row-main">
-                      <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-                        <b style="color:var(--text);font-size:12.5px;">${esc(name)}</b>
-                        <span class="hc-tag gold">${formatTierLabel(tier)}</span>
-                        <span style="font-size:11px;color:var(--jade-hi);">可用×${obj.数量}</span>
-                      </div>
-                      <div class="list-row-desc">${esc(stripItemTag(obj.描述 || '灵物'))}</div>
-                    </div>
-                    <button type="button" class="pill-btn gold" data-confirm-feed-pet="${esc(name)}">预存投喂</button>
-                  </div>`;
-                })
-                .join('')
-            : '<div class="empty-box">储物袋中暂无可用于投喂的灵植、灵果或丹药。</div>'
-        }
-      </div>
-    </div>
-  `;
 }
 
-/* ==================== 5. 迎客亭：赠礼结缘 ==================== */
-export function renderGiftWorkspace(ctx, uiState) {
-  const { stat } = ctx;
-  const bag = stat?.主角?.储物袋 || {};
-  const recipients = [];
+function choiceMaterials(entries, picked, attribute) {
+  if (!entries.length) return empty('储物袋中暂无可用于本次开炉的材料。');
+  return `<div class="mw-picks">${entries
+    .map(
+      ([
+        k,
+        v,
+      ]) => `<button type="button" class="mw-pick" ${attribute}="${esc(k)}" aria-pressed="${picked.includes(k)}">
+    <i aria-hidden="true">${picked.includes(k) ? '✓' : '+'}</i><span>${esc(k)}</span><small>×${qtyOf(v)}</small></button>`,
+    )
+    .join('')}</div>`;
+}
 
-  for (const [n, o] of Object.entries(stat?.道侣 || {})) {
-    recipients.push({ key: `道侣:${n}`, name: n, role: '道侣', favor: Number(o?.亲密 ?? 100), obj: o });
-  }
-  for (const [n, o] of Object.entries(stat?.人物 || stat?.NPC || {})) {
-    recipients.push({ key: `人物:${n}`, name: n, role: o?.身份 || '人物', favor: Number(o?.好感度 ?? o?.好感 ?? 0), obj: o });
-  }
-  for (const [n, o] of Object.entries(stat?.灵宠 || {})) {
-    recipients.push({ key: `灵宠:${n}`, name: n, role: '灵宠', favor: Number(o?.亲密度 ?? 50), obj: o });
-  }
+function namedCraft(hall, entries, picked, name) {
+  const alch = hall === 'alchemy',
+    attr = alch ? 'data-toggle-alch-mat' : 'data-toggle-forge-mat',
+    id = alch ? 'dy-custom-pill-name' : 'dy-forge-name';
+  return `<div class="mw-craft-form">${choiceMaterials(entries, picked, attr)}<label class="mw-input"><span>${alch ? '丹药名称' : '法宝名称'}</span>
+    <input type="text" id="${id}" value="${esc(name || '')}" placeholder="${alch ? '如：培元丹' : '如：青莲灵剑'}" autocomplete="off" /></label>
+    <div class="mw-between"><small>已选 ${picked.length} 种 · 每种预扣一份</small>
+    ${formAction(alch ? 'data-start-custom-alchemy="1"' : 'data-start-forge="1"', alch ? '预存自由开炉' : '预存开炉锻器', 'gold', !picked.length)}</div></div>`;
+}
 
-  const activeRec = recipients.find(r => r.key === uiState.giftRecKey) || recipients[0] || null;
-  const bagEntries = Object.entries(bag).filter(([k, v]) => Number(v?.数量 || 0) > 0 && !/灵石|仙石/.test(k));
-  const activeItemName = bagEntries.find(([k]) => k === uiState.giftItemKey)?.[0] || bagEntries[0]?.[0] || '';
-  const maxQty = activeItemName ? Number(bag[activeItemName]?.数量 || 1) : 1;
-  const qty = Math.max(1, Math.min(maxQty, Number(uiState.giftQty || 1)));
+export function renderAlchemyWorkspace(ctx, ui) {
+  const hero = ctx.stat?.主角 || {},
+    bag = hero.储物袋 || {},
+    state = ctx.state;
+  const selected = BREAKTHROUGH_RECIPES.find((r) => r.id === ui.selectedRecipeId) || BREAKTHROUGH_RECIPES[0];
+  const recipes = BREAKTHROUGH_RECIPES.map(
+    (
+      r,
+    ) => `<button class="mw-recipe" type="button" aria-pressed="${r.id === selected.id}" data-select-recipe="${r.id}">
+      <small>${formatTierLabel(r.tier)}</small><strong>${esc(r.name)}</strong><span>${r.mainMats.every((m) => bagQty(bag, m) > 0) ? '主药齐备' : '待集主药'}</span></button>`,
+  ).join('');
+  const materialLines = (list, required) =>
+    list
+      .map((name) => {
+        const q = bagQty(bag, name);
+        return `<li><span>${esc(name)}</span><b class="${q ? 'mw-good' : required ? 'mw-lack' : ''}">${q ? `可用 ${q}` : required ? '缺主药' : '暂无'}</b></li>`;
+      })
+      .join('');
+  const missing = selected.mainMats.filter((m) => bagQty(bag, m) <= 0);
+  const items = Object.entries(bag).filter(
+    ([k, v]) =>
+      qtyOf(v) > 0 &&
+      (isPlantableItem(k, v) || /(灵乳|灵髓|晶液|露|血|木屑|鳞粉|玄黄)/.test(k)) &&
+      !/灵石|仙石|令牌|令$|丹$|丸$/.test(k),
+  );
+  const picked = (Array.isArray(ui.customAlchemyMats) ? ui.customAlchemyMats : []).filter(
+    (m) => qtyOf(bag[m]) > 0,
+  );
+  const facilities = (HALL_FACILITY_SLOTS.alchemy || [])
+    .slice(0, 2)
+    .map((s) => {
+      const f = state.facilities?.alchemy?.[s.id] || { tier: 1 },
+        e = f.equipped;
+      return `<div><small>${esc(s.slotName)} · ${formatTierLabel(getSlotEffectiveTier(f))}</small><b>${esc(e?.name || s.defaultName)}</b><p>${esc(stripItemTag(e?.desc || s.defaultDesc))}</p></div>`;
+    })
+    .join('');
+  return book(
+    'alchemy',
+    craftHead('alchemy', ctx, hero.炼丹 || {}) +
+      panel(`${workHeading('壹', '突破丹方', '翻阅八阶丹方，择方查验主药与辅药。')}
+    <div class="mw-recipe-layout"><div class="mw-recipes">${recipes}</div><article class="mw-prescription">
+      <span class="mw-kicker">已选丹方 <i></i> ${formatTierLabel(selected.tier)}</span><h3>${esc(selected.name)}</h3><b>${esc(selected.realm)}</b><p>${esc(selected.note)}</p>
+      <div class="mw-two"><div><h4>主药</h4><ul>${materialLines(selected.mainMats, true)}</ul></div><div><h4>辅药</h4><ul>${materialLines(selected.auxMats, false)}</ul></div></div>
+      <p><b>出处</b> ${esc(selected.source)}</p><div class="mw-craft-foot"><p>${missing.length ? `尚缺${esc(missing.join('、'))}。` : '主药及已有辅药各预扣一份。'}</p>
+      ${formAction(`data-start-alchemy="${selected.id}"`, '预存开炉炼丹', 'gold', missing.length > 0)}</div>
+    </article></div>`) +
+      panel(
+        `${workHeading('贰', '自由开炉', '从储物袋择药，可为新丹命名。')}${namedCraft('alchemy', items, picked, ui.customPillName)}`,
+      ) +
+      panel(`${workHeading('叁', '炉火与丹鼎')}<div class="mw-tools">${facilities}</div>`),
+  );
+}
 
-  const mood = uiState.giftMood || (activeRec && activeRec.favor < 0 ? 'evil' : activeRec && activeRec.favor >= 40 ? 'friendly' : 'neutral');
-  const pool = GIFT_TEMPLATES[mood] || GIFT_TEMPLATES.neutral;
-  const vIdx = ((uiState.giftVariantIdx || 0) % pool.length + pool.length) % pool.length;
-  const previewMsg =
-    uiState.giftDraftDirty && uiState.giftDraftText
-      ? uiState.giftDraftText
-      : pool[vIdx]
-          .replace(/\{target\}/g, activeRec?.name || '道友')
-          .replace(/\{item\}/g, activeItemName || '灵物')
-          .replace(/\{qty\}/g, String(qty));
+export function renderForgeWorkspace(ctx, ui) {
+  const hero = ctx.stat?.主角 || {},
+    bag = hero.储物袋 || {},
+    art = Object.entries(hero.器物 || {});
+  const items = Object.entries(bag).filter(
+    ([k, v]) => qtyOf(v) > 0 && !/灵石|仙石|令牌|腰牌|玉牌|令$|丹$|丸$|散$|功法|秘籍|玉简|储物/.test(k),
+  );
+  const picked = (Array.isArray(ui.forgeSelectedMats) ? ui.forgeSelectedMats : []).filter(
+    (m) => qtyOf(bag[m]) > 0,
+  );
+  return book(
+    'forge',
+    craftHead('forge', ctx, hero.炼器 || {}) +
+      panel(
+        `${workHeading('壹', '选材锻器', '点选袋中灵材，预存后随下一轮正文锻造。')}${namedCraft('forge', items, picked, ui.forgeTargetName)}`,
+      ) +
+      panel(`${workHeading('贰', '器灵温养', `每轮自动修复 ${ctx.bonuses.forgeRepairPerTurn}% 损耗，也可选定器物另行预存温养。`)}
+      <div class="mw-objects">${
+        art.length
+          ? art
+              .map(([n, v]) => {
+                const wear = percent(v?.损耗度);
+                return `<article class="mw-object"><div class="mw-between"><div><small>${esc(v?.等级 || '法器')}</small><h4>${esc(n)}</h4></div>${formAction(`data-temper-artifact="${esc(n)}"`, '预存温养')}</div>
+          <p>${esc(stripItemTag(v?.描述 || '暂无器物描述'))}</p><div class="mw-gauge-label"><span>当前损耗</span><strong>${wear}%</strong></div>${meter(wear, true)}</article>`;
+              })
+              .join('')
+          : empty('器物栏暂无器物，获得法器后可在此温养。')
+      }</div>`),
+  );
+}
 
-  return `
-    <div class="glass-box">
-      <div class="sec-title">赠礼结缘（预扣储物袋原物，随下一轮正文自然演绎且不占用聊天输入框）</div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,155px),1fr));gap:8px;margin-top:9px;max-height:160px;overflow-y:auto;">
-        ${
-          recipients.length
-            ? recipients
-                .map(r => {
-                  const url = resolveEntityPortrait(r.name, r.obj);
-                  return `<div class="list-row" style="cursor:pointer;border-color:${
-                    activeRec?.key === r.key ? 'var(--gold-hi)' : 'rgba(255,255,255,0.1)'
-                  };" data-pick-rec="${esc(r.key)}">
-                    <div class="portrait-box" style="width:38px;height:46px;font-size:13px;" data-edit-portrait="${esc(r.name)}">
-                      ${url ? `<img src="${esc(url)}" alt="${esc(r.name)}"/>` : esc(r.name.slice(0, 1))}
-                    </div>
-                    <div class="list-row-main">
-                      <div style="font-size:12.5px;font-weight:700;color:var(--gold-hi);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(r.name)}</div>
-                      <div class="sec-sub" style="font-size:10.5px;">${esc(r.role)} · 好感 ${r.favor}</div>
-                    </div>
-                  </div>`;
-                })
-                .join('')
-            : '<div class="empty-box" style="grid-column:1/-1;">当前对话中尚未检测到道侣、人物或灵宠。</div>'
-        }
-      </div>
+function portraitButton(name, entity) {
+  const url = resolveEntityPortrait(name, entity),
+    alt = esc(name);
+  return `<button type="button" class="mw-portrait" data-edit-portrait="${alt}" aria-label="更换${alt}的立绘" title="更换立绘"><span aria-hidden="true">${esc(Array.from(name)[0] || '灵')}</span>${url ? `<img src="${esc(url)}" alt="${alt}" loading="lazy" decoding="async" />` : ''}
+    <i aria-hidden="true">换绘</i></button>`;
+}
 
-      <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:11px;align-items:center;">
-        <select class="g-select" id="dy-gift-item-sel" style="flex:1;min-width:150px;">
-          ${
-            bagEntries.length
-              ? bagEntries
-                  .map(([k, v]) => `<option value="${esc(k)}" ${k === activeItemName ? 'selected' : ''}>${esc(k)}（可用 ${v.数量}）</option>`)
-                  .join('')
-              : '<option value="">储物袋暂无可赠原物</option>'
-          }
-        </select>
-        <input type="number" class="g-input" id="dy-gift-qty" min="1" max="${maxQty}" value="${qty}" style="width:72px;" />
-        <button type="button" class="pill-btn ${mood === 'friendly' ? 'gold' : ''}" data-gift-mood="friendly">友好</button>
-        <button type="button" class="pill-btn ${mood === 'neutral' ? 'gold' : ''}" data-gift-mood="neutral">平淡</button>
-        <button type="button" class="pill-btn ${mood === 'evil' ? 'danger' : ''}" data-gift-mood="evil">恶意</button>
-        <button type="button" class="pill-btn" data-gift-next-phrase="1">换一句 (${vIdx + 1}/5)</button>
-      </div>
+export function renderPetsWorkspace({ stat, state, bonuses: b }) {
+  const pets = Object.entries(stat?.灵宠 || {});
+  const facts = [
+    ['驻守', `${b.activePets.length}/${b.maxPetSlots}`],
+    ['田间加速', `+${b.petSpeedBonusPct}%`],
+  ];
+  if (b.petFeedBoostPct > 0) facts.push(['投喂增益', `+${b.petFeedBoostPct}%`]);
+  const cards = pets
+    .map(([name, p]) => {
+      const active = b.activePets.includes(name);
+      return `<article class="mw-pet${active ? ' is-on' : ''}">${portraitButton(name, p)}<div class="mw-pet-info"><small>${active ? '驻守中' : '未驻守'} · ${esc(p?.种族 || '灵兽')}</small>
+       <h4>${esc(name)}</h4><p>${esc(p?.境界 || '一阶')}</p><dl class="mw-pet-numbers">${[
+         ['亲密', p?.亲密度],
+         ['灵力', p?.灵力],
+         ['修为', p?.修为],
+       ]
+         .map(([n, v]) => `<div><dt>${n}</dt><dd>${Number(v) || 0}</dd></div>`)
+         .join('')}</dl>
+       </div><div class="mw-pet-bottom"><p>${esc(p?.神通 || p?.性格 || '随侍左右，助益灵田生长。')}</p><div class="mw-actions">
+       ${formAction(`data-toggle-pet="${esc(name)}"`, active ? '撤回驻守' : '派遣驻守', active ? '' : 'gold')}${formAction(`data-feed-pet="${esc(name)}"`, '投喂灵物')}</div></div></article>`;
+    })
+    .join('');
+  return book(
+    'pets',
+    renderWorkMast('pets', state, facts) +
+      panel(`${workHeading('壹', '驻守灵契')}
+       <div class="mw-seats">${Array.from({ length: b.maxPetSlots }, (_, i) => `<div class="${b.activePets[i] ? 'is-taken' : ''}"><small>灵席 ${String(i + 1).padStart(2, '0')}</small><strong>${esc(b.activePets[i] || '空席')}</strong></div>`).join('')}</div>
+       ${sources(b, 'pets')}`) +
+      panel(
+        `${workHeading('贰', '契下灵宠', '轻触立绘可更换画像。')}${cards ? `<div class="mw-pets">${cards}</div>` : empty('尚未结契灵宠，结契后可在此驻守与投喂。')}`,
+      ),
+  );
+}
 
-      <textarea class="g-textarea" id="dy-gift-draft" style="margin-top:9px;">${esc(previewMsg)}</textarea>
-      <div class="btn-row" style="justify-content:flex-end;">
-        <button type="button" class="pill-btn gold" data-confirm-gift="1" ${!activeRec || !activeItemName ? 'disabled' : ''}>✦ 加入本轮预存赠礼</button>
-      </div>
-    </div>
-  `;
+export function renderPetFeedModal({ stat }, ui) {
+  const pet = ui.feedPetName;
+  if (!pet) return '';
+  const edibles = Object.entries(stat?.主角?.储物袋 || {}).filter(
+    ([k, v]) =>
+      qtyOf(v) > 0 &&
+      (isPlantableItem(k, v) || /(丹|丸|果|肉|乳|露|灵食|兽粮)/.test(k)) &&
+      !/灵石|仙石/.test(k),
+  );
+  return dialog(
+    'feed',
+    '灵宠房 · 饲养',
+    `投喂${pet}`,
+    `<p>每次预扣一份灵物。下一轮正文结算后，将提升灵宠的亲密、灵力与修为。</p>
+    <div class="mw-stock-list">${edibles.length ? edibles.map(([k, v]) => bagRow(k, v, `data-confirm-feed-pet="${esc(k)}"`, '预存投喂')).join('') : empty('储物袋里暂无可投喂的灵植、灵果或丹药。')}</div>`,
+  );
+}
+
+export function renderGiftWorkspace({ stat, state }, ui) {
+  const bag = stat?.主角?.储物袋 || {},
+    people = [
+      ...Object.entries(stat?.道侣 || {}).map(([n, o]) => ({
+        key: `道侣:${n}`,
+        name: n,
+        role: '道侣',
+        stat: '亲密',
+        value: Number(o?.亲密 ?? 100),
+        entity: o,
+      })),
+      ...Object.entries(stat?.人物 || stat?.NPC || {}).map(([n, o]) => ({
+        key: `人物:${n}`,
+        name: n,
+        role: o?.身份 || '人物',
+        stat: '好感',
+        value: Number(o?.好感度 ?? o?.好感 ?? 0),
+        entity: o,
+      })),
+      ...Object.entries(stat?.灵宠 || {}).map(([n, o]) => ({
+        key: `灵宠:${n}`,
+        name: n,
+        role: '灵宠',
+        stat: '亲密',
+        value: Number(o?.亲密度 ?? 50),
+        entity: o,
+      })),
+    ];
+  const rec = people.find((r) => r.key === ui.giftRecKey) || people[0],
+    items = Object.entries(bag).filter(([k, v]) => qtyOf(v) > 0 && !/灵石|仙石/.test(k));
+  const item = (items.find(([k]) => k === ui.giftItemKey) || items[0])?.[0] || '',
+    available = item ? qtyOf(bag[item]) : 1;
+  const qty = Math.max(1, Math.min(available, Math.floor(Number(ui.giftQty) || 1))),
+    mood = ui.giftMood || (rec && rec.value < 0 ? 'evil' : rec && rec.value >= 40 ? 'friendly' : 'neutral');
+  const pool = GIFT_TEMPLATES[mood] || GIFT_TEMPLATES.neutral,
+    n = (((ui.giftVariantIdx || 0) % pool.length) + pool.length) % pool.length;
+  const draft = ui.giftDraftDirty
+    ? ui.giftDraftText
+    : pool[n]
+        .replace(/\{target\}/g, () => rec?.name || '道友')
+        .replace(/\{item\}/g, () => item || '灵物')
+        .replace(/\{qty\}/g, String(qty));
+  const peopleList = people
+    .map(
+      (
+        r,
+      ) => `<article class="mw-guest${r.key === rec?.key ? ' is-selected' : ''}">${portraitButton(r.name, r.entity)}
+     <button type="button" data-pick-rec="${esc(r.key)}" aria-pressed="${r.key === rec?.key}"><strong>${esc(r.name)}</strong><span>${esc(r.role)}</span><small>${esc(r.stat)} ${esc(r.value)}</small></button></article>`,
+    )
+    .join('');
+  return book(
+    'gift',
+    renderWorkMast('gift', state) +
+      `<div class="mw-gift-layout">` +
+      panel(`${workHeading('壹', '亭中来客', '点选姓名递帖，点选画像换绘。')}
+    ${peopleList ? `<div class="mw-guests">${peopleList}</div>` : empty('暂无可赠礼的道侣、人物或灵宠。')}`) +
+      panel(`${workHeading('贰', '题笺赠礼', rec ? `写给${rec.name}的拜帖` : '在此执笔题笺。')}
+      <div class="mw-gift-items"><label class="mw-input"><span>随帖礼物</span><select id="dy-gift-item-sel" ${items.length ? '' : 'disabled'}>${
+        items.length
+          ? items
+              .map(
+                ([k, v]) =>
+                  `<option value="${esc(k)}" ${k === item ? 'selected' : ''}>${esc(k)} · 可用 ${qtyOf(v)} 份</option>`,
+              )
+              .join('')
+          : '<option value="">暂无可赠原物</option>'
+      }</select></label>
+        <label class="mw-input"><span>数量</span><input id="dy-gift-qty" type="number" min="1" step="1" max="${available}" value="${qty}" ${items.length ? '' : 'disabled'}></label></div>
+      <div class="mw-moods" role="group" aria-label="赠言语气">${[
+        ['friendly', '友好'],
+        ['neutral', '平淡'],
+        ['evil', '恶意'],
+      ]
+        .map(
+          ([v, t]) => `<button type="button" data-gift-mood="${v}" aria-pressed="${mood === v}">${t}</button>`,
+        )
+        .join('')}</div>
+      <div class="mw-letter"><label for="dy-gift-draft">赠言</label><textarea id="dy-gift-draft" rows="4">${esc(draft)}</textarea><span aria-hidden="true">笺</span></div>
+      <div class="mw-actions mw-gift-actions">${formAction('data-gift-next-phrase="1"', `换一句 · ${n + 1}/${pool.length}`)}${formAction('data-confirm-gift="1"', '预存赠礼', 'gold', !item || !rec)}</div>`) +
+      `</div>`,
+  );
 }
