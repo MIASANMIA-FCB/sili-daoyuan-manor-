@@ -1,16 +1,17 @@
 /**
- * 玄天仙庄 Shadow DOM 悬浮窗主渲染与交互控制器 (v1.6.0)
+ * 玄天仙庄 Shadow DOM 悬浮窗主渲染与交互控制器 (v1.7.1)
  * - 全部建设与交互操作统一进入预存待办队列（enqueuePendingOp），零聊天输入框污染
  * - 顶栏下方实时展示「待随下轮正文同步」折叠条（支持单条撤销、一键清空与可选「闭关推进本轮」）
  * - 全界面基于 projectManorContext 乐观投影实时展示预扣后的可用灵石、库存与目标 MVU 成功率
  */
 
 import {
-  ACQUIRED_MANOR_OPEN_COST_MID,
+  ACQUIRED_MANOR_OPEN_COST_LOW,
   BREAKTHROUGH_RECIPES,
   HALL_FACILITY_SLOTS,
   PLOT_SPIRIT_LEVELS,
   PLOT_UNLOCK_COSTS,
+  describeFacilitySlotEffect,
   detectHerbTier,
   formatTierLabel,
   getBuildingTierInfo,
@@ -23,6 +24,7 @@ import {
   collectSwappableItems,
   formatStoneCost,
   getFacilityUpgradeCost,
+  getSlotEffectiveTier,
   loadManorState,
 } from '../core/manorState.js';
 import {
@@ -32,6 +34,7 @@ import {
   enqueuePendingOp,
   projectManorContext,
   removePendingOp,
+  stableRoll,
   summarizePendingForQuickAdvance,
 } from '../core/pendingSyncEngine.js';
 import { syncItemTaggingPrompt } from '../core/promptInjector.js';
@@ -39,6 +42,7 @@ import {
   checkFarmingFortune,
   getHostDocument,
   getHostWindow,
+  getStateStorageKey,
   hasMysticEyeInstalled,
   isDaoyuanCardActive,
   loadLayout,
@@ -49,6 +53,7 @@ import {
   triggerQuickTurnAdvance,
 } from '../core/stHostAdapter.js';
 import { stripItemTag } from '../core/itemTagParser.js';
+import { getCachedAppraisal } from '../core/marketEngine.js';
 import { getHallImageUrl, getOrbIconUrl, getRitualImageUrl, getHomeArtUrl, getSealIconUrl } from './assetRegistry.js';
 import { ensureImageLibraryLoaded, resolveUserPortrait, saveCustomPortrait } from './portraitManager.js';
 import { hudStyles } from './hudStyles.js';
@@ -60,10 +65,17 @@ import {
   renderFieldWorkspace,
   renderForgeWorkspace,
   renderGiftWorkspace,
+  giftRecipients,
   renderPetFeedModal,
   renderPetsWorkspace,
   renderPlotActionModal,
 } from './hallWorkspaces.js';
+
+import { featureStyles } from './featureStyles.js';
+import {
+  eventSlip, featureDialog, featureOperation, newFeatureDraft, renderGuard, renderMarket,
+  updateFeatureInput, walletStrip,
+} from './featureViews.js';
 
 const HOST_ID = 'dy-manor-shadow-host';
 
@@ -71,6 +83,9 @@ const HALLS = [
   ['field', '灵药园'], ['alchemy', '炼丹房'], ['forge', '炼器房'], ['pets', '灵宠房'], ['gift', '迎客亭'],
 ];
 const LOCATIONS = [['hero', '道主总览'], ...HALLS];
+const tabsFor = hall => hall === 'hero' ? {work:'天命罗盘',config:'命格与共鸣',guard:'破境护道'}
+  : hall === 'gift' ? {work:'执笺赠礼',market:'坊市行市'}
+  : {work:({field:'九亩灵田',alchemy:'丹方开炉',forge:'锻器温养',pets:'灵宠驻守'})[hall],config:'殿宇与器物'};
 const rendered = new WeakMap();
 
 // Keep unchanged DOM nodes, scroll containers, native disclosures and text composition alive on same-view updates.
@@ -128,7 +143,13 @@ export class ManorHudController {
     this.isOpen = false;
     this._prevL2Route = '';
 
+    this.scope = getStateStorageKey();
+    this.resetDrafts();
+  }
+
+  resetDrafts() {
     this.uiState = {
+      ...newFeatureDraft(),
       l2Open: false,
       activeHall: 'field',
       activeSubTab: 'work',
@@ -165,24 +186,26 @@ export class ManorHudController {
     this.shadow = this.hostEl.attachShadow({ mode: 'open' });
 
     this.styleEl = doc.createElement('style');
-    this.styleEl.textContent = buildShadowStyles() + hudStyles;
+    this.styleEl.textContent = buildShadowStyles() + hudStyles + featureStyles;
     this.shadow.appendChild(this.styleEl);
 
     const wrap = doc.createElement('div');
     wrap.innerHTML = `
       <button type="button" class="xy-orb" id="dy-orb" aria-label="打开玄天仙庄" aria-controls="dy-win" aria-expanded="false" title="打开玄天仙庄">
         <img src="${getOrbIconUrl()}" alt="" />
+        <span class="xy-event-mark" id="dy-event-mark" aria-hidden="true" hidden></span>
         <span class="xy-orb-count" id="dy-orb-badge" aria-hidden="true"></span>
       </button>
       <section class="panel-window" id="dy-win" role="dialog" aria-label="玄天仙庄" inert>
         <header class="xy-topbar" id="dy-topbar">
           <div class="xy-brand">${sigil('orb')}<div><b id="dy-brand-title">玄天仙庄</b><small id="dy-brand-sub"></small></div></div>
-          <div class="xy-wallet" id="dy-stones" aria-label="可用灵石"></div>
+          <button type="button" class="xy-wallet" id="dy-stones" data-show-wallet="1" aria-haspopup="dialog" title="查阅四品灵石账"></button>
           <div class="xy-tools">
             <button type="button" id="dy-btn-sync" class="xy-sync" title="同步立绘库" aria-label="同步立绘库"><span aria-hidden="true">↻</span><span>同步立绘</span></button>
             <button type="button" class="xy-close" id="dy-btn-close" aria-label="收起仙庄">×</button>
           </div>
         </header>
+        <aside class="xy-event" id="dy-event-bar" aria-label="洞天奇遇笺" hidden></aside>
         <aside class="pending-bar" id="dy-pending-bar" aria-label="预存玉简"></aside>
         <div class="stage">
           <main class="xy-home" id="dy-l1" aria-label="仙庄首页"></main>
@@ -192,6 +215,7 @@ export class ManorHudController {
           <div class="swap-modal" id="dy-pet-feed-modal" role="dialog" aria-modal="true" aria-label="灵宠投喂"></div>
           <div class="swap-modal" id="dy-lightbox-modal" role="dialog" aria-modal="true" aria-label="殿宇赏图"></div>
         </div>
+        <div class="swap-modal" id="dy-feature-modal" role="dialog" aria-modal="true" aria-label="仙庄详情"></div>
         <div class="resize-handle" id="dy-resizer"></div>
       </section>
     `;
@@ -381,7 +405,7 @@ export class ManorHudController {
     const fortune = checkFarmingFortune(mvu?.stat_data);
     const cardOk = !settings.onlyDaoyuan || isDaoyuanCardActive();
     const allowAcquired = settings.allowAcquiredManor !== false;
-    const visible = settings.forceShow || (cardOk && (fortune.hasFortune || allowAcquired));
+    const visible = settings.forceShow || (cardOk && ((fortune.hasFortune && !fortune.suppressed) || allowAcquired));
 
     if (this.orbEl) this.orbEl.style.display = visible ? 'flex' : 'none';
     if (!visible && this.isOpen) this.setOpen(false);
@@ -408,6 +432,13 @@ export class ManorHudController {
   }
 
   render() {
+    const scope = getStateStorageKey();
+    if (scope !== this.scope) {
+      this.scope = scope;
+      this.resetDrafts();
+      // Do not expose the last conversation's people, gift draft or market selection.
+      paint(this.shadow?.getElementById('dy-l2'),'');
+    }
     this.refreshVisibility();
     if (!this.shadow) return;
     const ctx = this.getRenderContext();
@@ -416,32 +447,49 @@ export class ManorHudController {
     }
     this.renderTopBar(ctx);
     this.renderPendingBar(ctx);
+    const event = this.shadow.getElementById('dy-event-bar');
+    const slip = eventSlip(ctx,this.uiState);
+    const isMajor = Boolean(slip && ctx.state.eventState?.activeEvent?.tier === 'major');
+    event.hidden = !slip;
+    event.classList?.toggle?.('xy-event-major', isMajor);
+    paint(event,slip);
+    const mark = this.shadow.getElementById('dy-event-mark');
+    mark.hidden = !slip;
+    mark.textContent = slip ? (isMajor ? '❖ 天机' : '✦ 奇遇') : '';
+    mark.classList?.toggle?.('xy-event-mark-major', isMajor);
+    this.orbEl.classList?.toggle?.('is-major-omen', isMajor);
+    this.orbEl.classList?.toggle?.('is-daily-omen', Boolean(slip && !isMajor));
+    this.orbEl.setAttribute?.('aria-label',slip ? (isMajor ? '打开玄天仙庄，有紫气天机笺' : '打开玄天仙庄，有洞天奇遇') : '打开玄天仙庄');
+    if (slip) this.orbEl.title += isMajor ? ' · 有紫气天机笺' : ' · 有洞天奇遇';
     this.renderLevel1(ctx);
     this.renderLevel2(ctx);
     this.renderPlotModal(ctx);
     this.renderSwapModal(ctx);
     this.renderPetFeedModalView(ctx);
     this.renderLightboxModal();
+    const modal = this.shadow.getElementById('dy-feature-modal');
+    modal.setAttribute?.('aria-label',this.uiState.featureDialog === 'wallet' ? '四品灵石账' : '伴修席');
+    this.showModal(modal,featureDialog(ctx,this.uiState));
   }
 
-
   renderTopBar({ stones, accessMode }) {
-    this.shadow.getElementById('dy-brand-sub').textContent = accessMode?.isInnate ? '先天福地' : accessMode?.isOpened ? '后天洞府' : '玄天界';
-    paint(this.shadow.getElementById('dy-stones'), ['极品', '上品', '中品'].map((label,i) =>
-      `<span class="xy-stone tone-${i}" title="预存冻结后的可用${label}灵石"><i aria-hidden="true"></i>${label}<b>${esc(stones[label + '灵石'])}</b></span>`
-    ).join(''));
+    this.shadow.getElementById('dy-brand-sub').textContent = accessMode?.isOrdinary ? '随身灵庄' : accessMode?.isInnate ? '先天福地' : accessMode?.isOpened ? '后天洞府' : '玄天界';
+    paint(this.shadow.getElementById('dy-stones'),walletStrip(stones));
   }
 
   renderPendingBar(ctx) {
     const bar = this.shadow.getElementById('dy-pending-bar');
-    const { pendingOps, autoSyncItems, frozenMid, hasPendingWork, accessMode } = ctx;
-    const show = Boolean(accessMode?.isOpened && hasPendingWork);
+    const { pendingOps, autoSyncItems, frozenLow, hasPendingWork, accessMode } = ctx;
+    const conflicts = ctx.invalidatedOps || [];
+    const show = Boolean(conflicts.length || (accessMode?.isOpened && hasPendingWork));
     bar.classList.toggle('is-visible', show);
     if (!show) { this.uiState.pendingDrawerOpen = false; paint(bar, ''); return; }
     const open = this.uiState.pendingDrawerOpen;
     const summary = [
+      conflicts.length ? `${conflicts.length} 项待核对` : '',
       pendingOps.length ? `${pendingOps.length} 项预存` : '',
-      frozenMid > 0 ? `冻结 ${formatStoneCost(frozenMid)}` : '',
+      frozenLow > 0 ? `冻结 ${formatStoneCost(frozenLow)}` : '',
+      ctx.incomeLow > 0 ? `待入账折合 ${formatStoneCost(ctx.incomeLow)}` : '',
       !pendingOps.length && autoSyncItems.length ? '有加成待同步' : '',
     ].filter(Boolean).join(' · ');
     paint(bar, `
@@ -450,11 +498,13 @@ export class ManorHudController {
         <span class="xy-ledger-more">${open ? '收起' : '明细'} <i>${open ? '⌃' : '⌄'}</i></span>
       </button>
       <div class="xy-ledger-drawer" id="dy-pending-items" ${open ? '' : 'hidden'}>
-        <ol>${pendingOps.map(op => `<li><span>${esc(op.label)}</span><button type="button" class="pb-btn" data-undo-op="${esc(op.id)}">撤销</button></li>`).join('')}</ol>
+        ${conflicts.length ? `<p class="xy-bad">以下玉简已保留，请核对原物或撤销后重选。</p>
+           <ol>${conflicts.map(({op,reason}) => `<li><span>${esc(op.label)} · ${esc(reason)}</span><button type="button" class="pb-btn" data-undo-op="${esc(op.id)}">撤销</button></li>`).join('')}</ol>` : ''}
+         <ol>${pendingOps.map(op => `<li><span>${esc(op.label)}</span><button type="button" class="pb-btn" data-undo-op="${esc(op.id)}">撤销</button></li>`).join('')}</ol>
         ${autoSyncItems.map(txt => `<p class="xy-auto"><b>自动差量</b> ${esc(txt)}</p>`).join('')}
         <div class="xy-ledger-actions">
-          ${pendingOps.length ? '<button type="button" class="pb-btn danger" data-clear-pending="1">清空预存</button>' : ''}
-          ${loadSettings().autoSend !== false ? '<button type="button" class="pb-btn gold" data-quick-advance="1">闭关推进本轮</button>' : ''}
+          ${pendingOps.length || conflicts.length ? '<button type="button" class="pb-btn danger" data-clear-pending="1">清空预存</button>' : ''}
+          ${!conflicts.length && loadSettings().autoSend !== false ? '<button type="button" class="pb-btn gold" data-quick-advance="1">闭关推进本轮</button>' : ''}
         </div>
       </div>`);
   }
@@ -470,6 +520,7 @@ export class ManorHudController {
       const block = Boolean(activeModal(this.shadow));
       this.shadow.getElementById('dy-topbar').inert = block;
       this.shadow.getElementById('dy-pending-bar').inert = block;
+      this.shadow.getElementById('dy-event-bar').inert = block;
       this.shadow.getElementById('dy-l1').inert = block || this.uiState.l2Open;
       this.shadow.getElementById('dy-l2').inert = block || !this.uiState.l2Open;
     }
@@ -519,12 +570,13 @@ export class ManorHudController {
   renderLevel1(ctx) {
     const home = this.shadow.getElementById('dy-l1');
     const { accessMode, state, stones, bonuses, craftSync, hero } = ctx;
+    const allowOpen = loadSettings().allowAcquiredManor !== false;
     home.inert = Boolean(this.uiState.l2Open || activeModal(this.shadow));
     home.classList.toggle('is-receded', Boolean(this.uiState.l2Open));
     if (!accessMode?.isOpened) {
       const entering = !home.querySelector?.('#dy-gate-terms');
-      const cost = ACQUIRED_MANOR_OPEN_COST_MID;
-      const short = Math.max(0, cost - stones.totalMid);
+      const cost = ACQUIRED_MANOR_OPEN_COST_LOW;
+      const short = Math.max(0, cost - stones.totalLow);
       paint(home, `<article class="xy-ritual">
         <div class="xy-ritual-art"><img src="${esc(getRitualImageUrl())}" alt="山水之间，一枚青玉璧显出洞天" />
           <div class="xy-ritual-title"><span class="xy-overline">玄天界 · 洞府初启</span><h1>芥子辟界</h1><i class="xy-vermilion">洞天</i></div>
@@ -534,10 +586,12 @@ export class ManorHudController {
           <h2>炼化三阶芥子道胚</h2><p class="xy-lede">初得灵田一亩，五殿尽开。</p>
           <details id="dy-gate-terms"><summary>先天仙庄与后天洞府 <span aria-hidden="true">⌄</span></summary>
             <dl><div><dt>先天仙庄</dt><dd>身负未被压制的「真·种田流」可免费开启。自带两亩灵田，造价 1.0×，生长 +15%，成丹与成器成功率各 +5%。</dd></div>
-            <div><dt>后天洞府</dt><dd>十上品灵石开辟，自带一亩灵田。殿宇晋升、设施精炼、开垦、提纯与催熟耗石 1.25×。日后获此气运可无损晋升。</dd></div></dl>
+            <div><dt>随身灵庄</dt><dd>普通「种田流」同样免费得两亩田，造价 1.0×。采收丰产率加 15 个百分点，亦更易招来窥伺。</dd></div>
+            <div><dt>后天洞府</dt><dd>五十中品灵石开辟，自带一亩灵田。殿宇晋升、设施精炼、开垦、提纯与催熟耗石 1.25×。日后获此气运可无损晋升。</dd></div></dl>
           </details>
-          <div class="xy-account"><span>三品通兑 · 自动找零</span><strong>${short ? `尚缺 ${esc(formatStoneCost(short))}` : '灵石充足'}</strong></div>
-          <button type="button" class="xy-ritual-btn" data-open-acquired-manor="1" ${short ? 'disabled' : ''}>预存 10 上品灵石 · 辟界 <span aria-hidden="true">→</span></button>
+          <div class="xy-account"><span>四品通兑 · 自动找零</span><strong>${short ? `尚缺 ${esc(formatStoneCost(short))}` : '灵石充足'}</strong></div>
+          ${allowOpen ? '' : '<p class="xy-footnote">后天辟界已关闭，可在仙庄设置中开启。</p>'}
+          <button type="button" class="xy-ritual-btn" data-open-acquired-manor="1" ${short || !allowOpen ? 'disabled' : ''}>预存 ${esc(formatStoneCost(cost))} · 辟界 <span aria-hidden="true">→</span></button>
           <p class="xy-footnote">下轮随正文结算，结算前可撤销。</p>
         </div>
       </article>`);
@@ -554,7 +608,7 @@ export class ManorHudController {
       alchemy: `成丹 ${craftSync.alchemy.targetMvu}%`,
       forge: `成器 ${craftSync.forge.targetMvu}%`,
       pets: `驻守 ${bonuses.activePets.length} / ${bonuses.maxPetSlots}`,
-      gift: '赠礼结缘',
+      gift: '执笺赠礼 · 坊市行市',
     };
     paint(home, `<div class="xy-atlas">
       <button type="button" class="xy-art-card xy-master" data-open-hero-overview="1" aria-label="${esc(heroName)}，道主百艺总览">
@@ -586,36 +640,23 @@ export class ManorHudController {
       return;
     }
 
-    const { activeHall, activeSubTab } = this.uiState;
+    const { activeHall } = this.uiState;
+    const tabs = tabsFor(activeHall);
+    if (!Object.hasOwn(tabs,this.uiState.activeSubTab)) this.uiState.activeSubTab = 'work';
+    const { activeSubTab } = this.uiState;
     const curRoute = `${activeHall}:${activeSubTab}`;
     const isRouteChanged = this._prevL2Route !== curRoute;
     const prevBody = l2.querySelector?.('.l2-body');
     const prevScrollTop = !isRouteChanged && prevBody ? prevBody.scrollTop : 0;
     this._prevL2Route = curRoute;
 
-    const showSubtabs = activeHall !== 'gift';
-    const tabLabels =
-      activeHall === 'hero'
-        ? { work: '天命罗盘', config: '命格与共鸣' }
-        : {
-            work:
-              activeHall === 'field'
-                ? '九亩灵田'
-                : activeHall === 'alchemy'
-                  ? '丹方开炉'
-                  : activeHall === 'forge'
-                    ? '锻器温养'
-                    : '灵宠驻守',
-            config: '殿宇与器物',
-          };
-
     let bodyHtml = '';
     if (activeHall === 'hero') {
-      bodyHtml = activeSubTab === 'config'
+      bodyHtml = activeSubTab === 'guard' ? renderGuard(ctx,this.uiState) : activeSubTab === 'config'
         ? renderHeroRootsAndManorTab(ctx, this.uiState)
         : renderHeroCompassTab(ctx);
     } else if (activeHall === 'gift') {
-      bodyHtml = renderGiftWorkspace(ctx, this.uiState);
+      bodyHtml = activeSubTab === 'market' ? renderMarket(ctx,this.uiState) : renderGiftWorkspace(ctx, this.uiState);
     } else if (activeSubTab === 'work') {
       if (activeHall === 'field') bodyHtml = renderFieldWorkspace(ctx);
       else if (activeHall === 'alchemy') bodyHtml = renderAlchemyWorkspace(ctx, this.uiState);
@@ -623,7 +664,7 @@ export class ManorHudController {
       else bodyHtml = renderPetsWorkspace(ctx);
     } else {
       const gauges = this.buildHallGauges(activeHall, ctx);
-      bodyHtml = renderFacilityConfigTab(activeHall, ctx.state, ctx.bonuses, gauges);
+      bodyHtml = renderFacilityConfigTab(activeHall, ctx.state, ctx.bonuses, gauges, ctx.stat);
     }
 
     paint(l2, `
@@ -633,11 +674,10 @@ export class ManorHudController {
         ${LOCATIONS.map(([id,name]) => `<button type="button" class="xy-nav-btn" data-switch-hall="${id}" aria-current="${activeHall === id ? 'page' : 'false'}">${name}</button>`).join('')}
         </nav>
       </div>
-      ${showSubtabs ? `<nav class="xy-subtabs" aria-label="本殿栏目">
-        <button type="button" data-switch-subtab="work" aria-pressed="${activeSubTab === 'work'}">${tabLabels.work}</button>
-        <button type="button" data-switch-subtab="config" aria-pressed="${activeSubTab === 'config'}">${tabLabels.config}</button>
-      </nav>` : ''}
-      <div class="l2-body" data-route="${curRoute}">${bodyHtml}</div>`);
+      <nav class="xy-subtabs" aria-label="本殿栏目">
+        ${Object.entries(tabs).map(([key,label]) => `<button type="button" data-switch-subtab="${key}" aria-pressed="${activeSubTab === key}">${label}</button>`).join('')}
+      </nav>
+      <div class="l2-body" id="dy-body-${activeHall}-${activeSubTab}" data-route="${curRoute}">${bodyHtml}</div>`);
     const nextBody = l2.querySelector?.('.l2-body');
     if (nextBody) {
       nextBody.scrollTop = prevScrollTop;
@@ -648,9 +688,11 @@ export class ManorHudController {
           const dx = active.getBoundingClientRect().left - rail.getBoundingClientRect().left;
           if (dx < 0 || dx + active.offsetWidth > rail.clientWidth) rail.scrollLeft += dx - 8;
         }
-        // Only the new page animates; updates to the current page stay still.
+        // Keep the scrolling surface stable during phone rotation and rapid route changes.
         if (!getHostWindow().matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-          nextBody.animate?.([{opacity:.72,transform:'translateY(4px)'},{opacity:1,transform:'none'}],{duration:160,easing:'ease-out'});
+          nextBody.querySelector?.('.mw-mast-copy, .folio-cover-text, .folio-title')?.animate?.(
+            [{opacity:.78},{opacity:1}],{duration:160,easing:'ease-out'}
+          );
         }
       }
     }
@@ -702,24 +744,32 @@ export class ManorHudController {
       return;
     }
     const slotDef = (HALL_FACILITY_SLOTS[sc.hallId] || []).find(s => s.id === sc.slotId);
-    const items = collectSwappableItems(ctx.stat, sc.hallId, slotDef);
+    const items = collectSwappableItems(ctx.stat, sc.hallId, slotDef, ctx.state);
+    const curSlotState = ctx.state.facilities?.[sc.hallId]?.[sc.slotId] || { tier: 1 };
+    const curEffTier = getSlotEffectiveTier(curSlotState);
 
     this.showModal(modal, `
       <div class="swap-box">
         <div class="modal-head">
           <div>
             <div class="sec-title">更换「${esc(slotDef?.slotName || '设施')}」</div>
-            <div class="sec-sub">只列出适配此槽的原物。装入后的加成随下轮正文同步。</div>
+            <div class="sec-sub">只列出适配此槽的原物与真实加成对比。装入后的加成随下轮正文同步。</div>
           </div>
           <button type="button" class="t-btn sq" aria-label="关闭器物选择" data-close-swap="1">×</button>
         </div>
-        <div class="sec-sub">适配物品：${items.length} 件</div>
+        <div class="sec-sub">适配物品：${items.length} 件（当前槽位 ${formatTierLabel(curEffTier)}）</div>
         <div class="swap-list">
           ${
             items.length
               ? items
-                  .map(
-                    (it, idx) => `<div class="list-row" style="align-items:flex-start;">
+                  .map((it, idx) => {
+                    const effect = describeFacilitySlotEffect(sc.hallId, sc.slotId, it.tier, curEffTier);
+                    const multiTag =
+                      Array.isArray(it.compatSlots) && it.compatSlots.length > 1
+                        ? `<div class="sec-sub" style="margin-top:3px;color:var(--gold-hi);">兼适槽位：${esc(it.compatSlots.map((s) => s.label).join(' ／ '))}</div>`
+                        : '';
+                    const occupied = Boolean(it.occupiedLabel);
+                    return `<div class="list-row" style="align-items:flex-start;">
                       <div class="list-row-main">
                         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                           <b style="color:var(--gold-hi);">${esc(it.name)}</b>
@@ -727,11 +777,16 @@ export class ManorHudController {
                           <span class="hc-tag">${esc(it.sourceLabel)}</span>
                           ${it.levelText ? `<span class="hc-tag">${esc(it.levelText)}</span>` : ''}
                         </div>
-                        <div class="sec-sub" style="margin-top:4px;">${esc(stripItemTag(it.desc))}</div>
+                        <div class="sec-sub" style="margin-top:4px;color:var(--jade);">装入实效：${esc(effect.summary)}</div>
+                        ${multiTag}
                       </div>
-                      <button type="button" class="pill-btn gold" data-equip-swap-idx="${idx}">预存装入</button>
-                    </div>`
-                  )
+                      ${
+                        occupied
+                          ? `<button type="button" class="pill-btn" disabled title="同一实物同时只能镇守一处槽位">${esc(it.occupiedLabel)}（请先卸下）</button>`
+                          : `<button type="button" class="pill-btn gold" data-equip-swap-idx="${idx}">预存装入</button>`
+                      }
+                    </div>`;
+                  })
                   .join('')
               : '<div class="empty-box">暂无适配此槽的器物。<br/>当你在游历中获得对应的设施类物品后，就能在此更换。</div>'
           }
@@ -776,7 +831,7 @@ export class ManorHudController {
       if (e.key === 'Escape') {
         e.preventDefault(); e.stopPropagation();
         if (modal) {
-          Object.assign(this.uiState, { plotModalId:null, feedPetName:'', swapContext:null, lightbox:null });
+          Object.assign(this.uiState, { plotModalId:null, feedPetName:'', swapContext:null, lightbox:null, featureDialog:'' });
           this.render();
         } else if (this.uiState.pendingDrawerOpen) {
           this.uiState.pendingDrawerOpen = false; this.renderPendingBar(this.getRenderContext());
@@ -792,11 +847,13 @@ export class ManorHudController {
     });
     this.shadow.addEventListener('error', e => {
       // An offline portrait falls back to the painted landscape or the name seal underneath.
-      if (e.target?.matches?.('.xy-avatar, .folio-avatar img, .mw-portrait img')) e.target.hidden = true;
+      if (e.target?.matches?.('.xy-avatar, .folio-avatar img, .mw-portrait img, .xy-seat-art img')) e.target.hidden = true;
     }, true);
     this.shadow.addEventListener('input', e => {
       const t = e.target;
-      if (t.id === 'dy-seed-search') {
+      if (t.id === 'dy-market-qty' && updateFeatureInput(this.uiState,t)) {
+        this.renderLevel2(this.getRenderContext());
+      } else if (t.id === 'dy-seed-search') {
         this.uiState.seedSearch = t.value;
         this.renderPlotModal(this.getRenderContext());
       } else if (t.id === 'dy-custom-pill-name') {
@@ -814,7 +871,9 @@ export class ManorHudController {
     });
 
     this.shadow.addEventListener('change', e => {
-      if (e.target.id === 'dy-gift-item-sel') {
+      if (updateFeatureInput(this.uiState,e.target)) {
+        this.renderLevel2(this.getRenderContext());
+      } else if (e.target.id === 'dy-gift-item-sel') {
         this.uiState.giftItemKey = e.target.value;
         this.uiState.giftQty = 1;
         this.uiState.giftDraftDirty = false;
@@ -823,6 +882,55 @@ export class ManorHudController {
     });
 
     this.shadow.addEventListener('click', async e => {
+      if (e.target.id === 'dy-feature-modal' || e.target.closest('[data-close-feature]')) {
+        this.uiState.featureDialog = '';
+        this.render();
+        return;
+      }
+      const feature = e.target.closest('[data-show-wallet],[data-seat],[data-invite],[data-choice],[data-fold-event],[data-guard-recipe],[data-submit-guard],[data-sell]');
+      if (feature) {
+        if (feature.disabled) return;
+        const ui = this.uiState, d = feature.dataset;
+        if (d.showWallet || d.seat) {
+          ui.featureDialog = d.seat || 'wallet';
+          if (d.seat) this.onOpenCompanion?.();
+        } else if (d.foldEvent) {
+          ui.foldedEvent = ui.foldedEvent === d.foldEvent ? '' : d.foldEvent;
+        } else if (d.guardRecipe) {
+          if (!BREAKTHROUGH_RECIPES.some(r => r.id === d.guardRecipe)) return;
+          Object.assign(ui,{activeHall:'alchemy',selectedCard:'alchemy',activeSubTab:'work',selectedRecipeId:d.guardRecipe});
+        } else {
+          try {
+            const op = featureOperation(this.getRenderContext(),ui,feature);
+            const q = enqueuePendingOp(op);
+            if (!q.ok) throw new Error(q.reason);
+            if (d.invite !== undefined) {
+              // Immediately show the new sitter and their first note. Keep the drawer
+              // open so a player can compare, withdraw, or inspect the next reply.
+              this.render();
+              const modal = this.shadow.getElementById('dy-feature-modal');
+              const body = modal.querySelector('.xy-feature-sheet');
+              if (body) body.scrollTop = 0;
+              (modal.querySelector('.xy-current-seat') || modal.querySelector('[data-close-feature]'))?.focus({preventScroll:true});
+              showToast(`已预存 · ${op.label}`, 'success');
+              return;
+            }
+            if (d.sell) ui.marketQty = 1;
+            if (d.submitGuard) Object.assign(ui,{guardLevel:0,guardAid:'',guardPerson:''});
+            if (d.choice !== undefined) ui.foldedEvent = '';
+            showToast(`已预存 · ${op.label}`, 'success');
+          } catch (err) {
+            showToast(err.message || '原物或人物已变动，请重选。','warning');
+          }
+        }
+        this.render();
+        if (d.guardRecipe) {
+          const recipe = this.shadow.querySelector?.('[data-select-recipe][aria-pressed="true"]');
+          recipe?.focus?.({preventScroll:true});
+          recipe?.closest('.mw-panel')?.scrollIntoView?.({block:'nearest'});
+        }
+        return;
+      }
       if (e.target.id === 'dy-plot-modal') {
         this.uiState.plotModalId = null;
         this.renderPlotModal(this.getRenderContext());
@@ -877,6 +985,7 @@ export class ManorHudController {
       if (el.dataset.quickAdvance) {
         capturePreTurnBaseline();
         syncItemTaggingPrompt();
+        if (ctx.invalidatedOps?.length) { showToast('请先核对待办玉简。','warning'); return; }
         const summary = summarizePendingForQuickAdvance(ctx);
         const sent = await triggerQuickTurnAdvance(summary);
         if (sent) {
@@ -936,12 +1045,12 @@ export class ManorHudController {
 
       /* ===== 后天开辟随身洞府 ===== */
       if (el.dataset.openAcquiredManor) {
-        if (ctx.accessMode?.isOpened) return;
-        const costMid = ACQUIRED_MANOR_OPEN_COST_MID;
+        if (ctx.accessMode?.isOpened || loadSettings().allowAcquiredManor === false) return;
+        const costLow = ACQUIRED_MANOR_OPEN_COST_LOW;
         const q = enqueuePendingOp({
           type: 'open_acquired_manor',
-          label: `炼化芥子道胚 · 开辟后天随身洞府（-${formatStoneCost(costMid)}）`,
-          payload: { costMid },
+          label: `炼化芥子道胚 · 开辟后天随身洞府（-${formatStoneCost(costLow)}）`,
+          payload: { costLow },
         });
         if (!q.ok) { showToast(q.reason, 'warning'); return; }
         showToast('已预存辟界，五殿现已开放。下轮随正文扣除灵石，结算前可在明细中撤销。', 'success');
@@ -971,12 +1080,11 @@ export class ManorHudController {
         const idx = Number(el.dataset.unlockPlot);
         const plot = ctx.state.plots[idx];
         if (!plot || idx !== ctx.state.unlockedCount || ctx.state.unlockedCount >= 9) return;
-        const rawCost = applyManorCostMultiplier(PLOT_UNLOCK_COSTS[idx] ?? 10000, ctx.bonuses.costMultiplier);
-        const costMid = Math.max(1, Math.round(rawCost * (1 - (ctx.bonuses.root.bonuses.unlockDiscountPct || 0) / 100)));
+        const costLow = applyManorCostMultiplier(PLOT_UNLOCK_COSTS[idx],ctx.bonuses.costMultiplier,ctx.bonuses.root.bonuses.unlockDiscountPct);
         const q = enqueuePendingOp({
           type: 'unlock_plot',
-          label: `开垦${plot.name}灵田（-${formatStoneCost(costMid)}）`,
-          payload: { plotIdx: idx, costMid },
+          label: `开垦${plot.name}灵田（-${formatStoneCost(costLow)}）`,
+          payload: { plotIdx: idx, costLow },
         });
         if (!q.ok) { showToast(q.reason, 'warning'); return; }
         showToast(`已预存开垦 ${plot.name}灵田（下一轮随正文扣灵石落库，可随时撤销）`, 'success');
@@ -988,11 +1096,11 @@ export class ManorHudController {
         const plot = ctx.state.plots[idx];
         const nextSp = PLOT_SPIRIT_LEVELS[plot?.spiritLv || 1];
         if (!plot || !nextSp) return;
-        const costMid = Math.max(1, Math.round(applyManorCostMultiplier(nextSp.cost, ctx.bonuses.costMultiplier) * (1 - (ctx.bonuses.root.bonuses.spiritCostDiscountPct || 0) / 100)));
+        const costLow = applyManorCostMultiplier(nextSp.cost,ctx.bonuses.costMultiplier,ctx.bonuses.root.bonuses.spiritCostDiscountPct);
         const q = enqueuePendingOp({
           type: 'upgrade_plot_spirit',
-          label: `提纯${plot.name}灵田灵力至「${nextSp.name}」（-${formatStoneCost(costMid)}）`,
-          payload: { plotIdx: idx, nextLv: nextSp.lv, nextName: nextSp.name, costMid },
+          label: `提纯${plot.name}灵田灵力至「${nextSp.name}」（-${formatStoneCost(costLow)}）`,
+          payload: { plotIdx: idx, nextLv: nextSp.lv, nextName: nextSp.name, costLow },
         });
         if (!q.ok) { showToast(q.reason, 'warning'); return; }
         showToast(`已预存提纯 ${plot.name}灵田至「${nextSp.name}」！`, 'success');
@@ -1006,7 +1114,8 @@ export class ManorHudController {
         const bagItem = ctx.stat?.主角?.储物袋?.[itemName];
         if (!plot || !bagItem) { showToast('可用原物不足，无法播种', 'warning'); return; }
         const itemDesc = String(bagItem.描述 || '');
-        const hTier = detectHerbTier(itemName, itemDesc);
+        const cachedHerb = getCachedAppraisal(ctx.state, 'bag', itemName, bagItem);
+        const hTier = cachedHerb?.tier ? Math.max(1, Math.min(9, Math.round(Number(cachedHerb.tier)))) : detectHerbTier(itemName, itemDesc);
         const maxStage = getHerbMaxStage(hTier);
         const q = enqueuePendingOp({
           type: 'plant_herb',
@@ -1025,14 +1134,16 @@ export class ManorHudController {
         const herb = plot?.herb;
         if (!herb || herb.stage >= herb.maxStage) return;
         const hTier = herb.tier || detectHerbTier(herb.name, herb.desc);
-        const rawCost = applyManorCostMultiplier(getHerbAccelerateCost(hTier), ctx.bonuses.costMultiplier);
-        const costMid = Math.max(1, Math.round(rawCost * (1 - (ctx.bonuses.fieldAccelDiscountPct || 0) / 100)));
+        const costLow = applyManorCostMultiplier(getHerbAccelerateCost(hTier),ctx.bonuses.costMultiplier,ctx.bonuses.fieldAccelDiscountPct);
         const sp = PLOT_SPIRIT_LEVELS[(plot.spiritLv || 1) - 1] || PLOT_SPIRIT_LEVELS[0];
-        const mutatedOnMature = !herb.mutated && Math.random() * 100 < sp.mutateBonus + ctx.bonuses.fieldMutatePct;
+        const maturing = Number(herb.stage) + 1 >= herb.maxStage;
+        const dewBonus = maturing && !herb.mutated && ctx.state.eventState?.dew === plot.id ? (ctx.state.eventState?.dewBonus || 10) : 0;
+        const mutatedOnMature = maturing && !herb.mutated &&
+          stableRoll(ctx.state,`mature:${plot.id}:${herb.name}`) * 100 < sp.mutateBonus + ctx.bonuses.fieldMutatePct + dewBonus;
         const q = enqueuePendingOp({
           type: 'accel_plot',
-          label: `催熟${plot.name}灵田「${herb.name}」1轮（-${formatStoneCost(costMid)}）`,
-          payload: { plotIdx: idx, herbName: herb.name, costMid, mutatedOnMature },
+          label: `催熟${plot.name}灵田「${herb.name}」1轮（-${formatStoneCost(costLow)}）`,
+          payload: { plotIdx: idx, herbName: herb.name, costLow, mutatedOnMature, dewBonus },
         });
         if (!q.ok) { showToast(q.reason, 'warning'); return; }
         showToast(`已预存灵石催熟「${herb.name}」1轮！`, 'success');
@@ -1051,7 +1162,7 @@ export class ManorHudController {
           const totalChance = (ctx.bonuses.fieldYieldBonusPct || 0) + (sp.yieldBonus || 0);
           const guaranteed = Math.floor(totalChance / 100);
           const remChance = totalChance % 100;
-          const extraYield = guaranteed + (Math.random() * 100 < remChance ? 1 : 0);
+          const extraYield = guaranteed + (stableRoll(ctx.state,`harvest:${p.id}:${herb.name}`) * 100 < remChance ? 1 : 0);
           const yieldQty = 2 + extraYield;
           const outName = herb.mutated ? `极品·${herb.name}` : herb.name;
           const cleanDesc = stripItemTag(herb.desc || '');
@@ -1096,11 +1207,11 @@ export class ManorHudController {
         const nextT = getNextBuildingTierInfo(hallId, curLv);
         if (!nextT) return;
         const hallTitle = HALL_CN_NAMES[hallId] || '殿宇';
-        const costMid = applyManorCostMultiplier(nextT.cost, ctx.bonuses.costMultiplier);
+        const costLow = applyManorCostMultiplier(nextT.cost, ctx.bonuses.costMultiplier);
         const q = enqueuePendingOp({
           type: 'upgrade_building',
-          label: `晋升${hallTitle}至「Lv.${curLv + 1} ${nextT.name}」（-${formatStoneCost(costMid)}）`,
-          payload: { hallId, nextLv: curLv + 1, nextName: nextT.name, costMid },
+          label: `晋升${hallTitle}至「Lv.${curLv + 1} ${nextT.name}」（-${formatStoneCost(costLow)}）`,
+          payload: { hallId, nextLv: curLv + 1, nextName: nextT.name, costLow },
         });
         if (!q.ok) { showToast(q.reason, 'warning'); return; }
         showToast(`已预存晋升「Lv.${curLv + 1} ${nextT.name}」，加成差值将随下一轮正文同步进 MVU！`, 'success');
@@ -1113,12 +1224,12 @@ export class ManorHudController {
         const fac = ctx.state.facilities?.[hallId]?.[slotId];
         if (!fac || fac.equipped || fac.tier >= 9) return;
         const nextTier = fac.tier + 1;
-        const costMid = applyManorCostMultiplier(getFacilityUpgradeCost(nextTier), ctx.bonuses.costMultiplier);
+        const costLow = applyManorCostMultiplier(getFacilityUpgradeCost(nextTier), ctx.bonuses.costMultiplier);
         const slotDef = (HALL_FACILITY_SLOTS[hallId] || []).find(s => s.id === slotId);
         const q = enqueuePendingOp({
           type: 'upgrade_facility',
-          label: `精炼${HALL_CN_NAMES[hallId] || ''}「${slotDef?.slotName || slotId}」至${formatTierLabel(nextTier)}（-${formatStoneCost(costMid)}）`,
-          payload: { hallId, slotId, slotName: slotDef?.slotName || slotId, nextTier, costMid },
+          label: `精炼${HALL_CN_NAMES[hallId] || ''}「${slotDef?.slotName || slotId}」至${formatTierLabel(nextTier)}（-${formatStoneCost(costLow)}）`,
+          payload: { hallId, slotId, slotName: slotDef?.slotName || slotId, nextTier, costLow },
         });
         if (!q.ok) { showToast(q.reason, 'warning'); return; }
         showToast(`已预存升阶「${slotDef?.slotName || '设施'}」至${formatTierLabel(nextTier)}！`, 'success');
@@ -1164,6 +1275,7 @@ export class ManorHudController {
             payload: {
               hallId: sc.hallId,
               slotId: sc.slotId,
+              slotName: slotDef?.slotName || sc.slotId,
               item: {
                 name: item.name,
                 source: item.source,
@@ -1414,8 +1526,9 @@ export class ManorHudController {
         const bagItem = ctx.stat?.主角?.储物袋?.[itemName];
         if (!itemName || !petName || !bagItem) return;
         const feedMult = 1 + (ctx.bonuses.petFeedBoostPct || 0) / 100;
-        const tier = detectHerbTier(itemName, bagItem.描述);
-        const addFavor = Math.min(20, Math.round((3 + tier) * feedMult));
+        const cachedFeed = getCachedAppraisal(ctx.state, 'bag', itemName, bagItem);
+        const tier = cachedFeed?.tier ? Math.max(1, Math.min(9, Math.round(Number(cachedFeed.tier)))) : detectHerbTier(itemName, bagItem.描述);
+        const addFavor = Math.min(5, Math.round((3 + tier) * feedMult));
         const addMp = Math.min(60, Math.round((12 + tier * 3) * feedMult));
         const addExp = Math.min(40, Math.round((4 + tier * 2) * feedMult));
 
@@ -1480,14 +1593,10 @@ export class ManorHudController {
         const dialogue = draftTa?.value?.trim();
         if (!itemName || !dialogue) return;
 
-        const recipients = [];
-        for (const [n, o] of Object.entries(ctx.stat?.道侣 || {})) recipients.push({ key: `道侣:${n}`, name: n, role: '道侣', favor: Number(o?.亲密 ?? 100) });
-        for (const [n, o] of Object.entries(ctx.stat?.人物 || ctx.stat?.NPC || {})) recipients.push({ key: `人物:${n}`, name: n, role: o?.身份 || '人物', favor: Number(o?.好感度 ?? o?.好感 ?? 0) });
-        for (const [n, o] of Object.entries(ctx.stat?.灵宠 || {})) recipients.push({ key: `灵宠:${n}`, name: n, role: '灵宠', favor: Number(o?.亲密度 ?? 50) });
-        const rec = recipients.find(r => r.key === this.uiState.giftRecKey) || recipients[0];
-        if (!rec) return;
+        const rec = giftRecipients(ctx.stat).find(r => r.key === this.uiState.giftRecKey);
+        if (!rec) { showToast('收帖人已变动，请重新选择。','warning'); this.render(); return; }
 
-        const mood = this.uiState.giftMood || (rec.favor < 0 ? 'evil' : rec.favor >= 40 ? 'friendly' : 'neutral');
+        const mood = this.uiState.giftMood || (rec.value < 0 ? 'evil' : rec.value >= 40 ? 'friendly' : 'neutral');
         const moodMap = { friendly: '友好结缘', neutral: '平淡礼数', evil: '羞辱震慑' };
 
         const q = enqueuePendingOp({
@@ -1506,6 +1615,8 @@ export class ManorHudController {
         });
         if (!q.ok) { showToast(q.reason, 'warning'); return; }
         this.uiState.giftDraftDirty = false;
+        this.uiState.giftItemKey = '';
+        this.uiState.giftQty = 1;
         showToast(`已预存向「${rec.name}」赠礼「${itemName}」×${qty}！下一轮发消息将随正文自然触发反应`, 'success');
         this.render();
       }

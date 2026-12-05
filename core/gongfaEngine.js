@@ -6,6 +6,8 @@
  * - 百艺实操反哺：按品阶难度增加对口功法熟练度（最高卡点至 99/100，提醒玩家在正文突破）
  */
 
+import { getCachedManorRole } from './marketEngine.js';
+
 export const GONGFA_DOMAINS = [
   { id: 'field', tag: '灵植', label: '灵植真解', hallTitle: '灵药园', emptyHint: '暂未修习灵植专精功法' },
   { id: 'alchemy', tag: '炼丹', label: '丹道秘典', hallTitle: '炼丹房', emptyHint: '暂未修习炼丹专精功法' },
@@ -117,9 +119,20 @@ export function parseGongfaMastery(realmText = '', proficiency = 0) {
 }
 
 /**
- * 判断某门功法是否属于五大百艺专精功法（先认显式角标，再认严格专精词，普通战斗功法返回 ''）
+ * 判断某门功法是否属于五大百艺专精功法（先认仙庄私有 manorRole 缓存，再认旧显式角标，再认严格专精词，普通战斗功法返回 ''）
  */
-export function detectGongfaDomain(name = '', obj = {}) {
+export function detectGongfaDomain(name = '', obj = {}, state = null) {
+  if (state) {
+    const cachedRole = getCachedManorRole(state, 'gongfa', name, obj);
+    if (cachedRole) {
+      if (cachedRole.kind === 'gongfa' && cachedRole.domain) {
+        return { domain: cachedRole.domain, tagged: true };
+      }
+      if (cachedRole.kind === 'none') {
+        return { domain: '', tagged: true };
+      }
+    }
+  }
   const desc = String(obj?.描述 || '');
   const typeText = String(obj?.类型 || '');
   const tagMatch = desc.match(GONGFA_TAG_RE) || typeText.match(GONGFA_TAG_RE);
@@ -222,13 +235,13 @@ export function formatGongfaBrief(entry) {
 /**
  * 扫描 stat_data.主角.功法，提取五大百艺专精槽位的最佳护道功法
  */
-export function analyzeSpecializedGongfa(hero) {
+export function analyzeSpecializedGongfa(hero, state = null) {
   const rawMap = hero?.功法 && typeof hero.功法 === 'object' ? hero.功法 : {};
   const byDomain = { field: [], alchemy: [], forge: [], pets: [], manor: [] };
 
   for (const [name, obj] of Object.entries(rawMap)) {
     if (!obj || typeof obj !== 'object') continue;
-    const { domain, tagged } = detectGongfaDomain(name, obj);
+    const { domain, tagged } = detectGongfaDomain(name, obj, state);
     if (!domain || !byDomain[domain]) continue;
     const grade = detectGongfaGrade(obj.类型, obj.描述, name);
     const mastery = parseGongfaMastery(obj.境界, obj.熟练度);
@@ -264,10 +277,10 @@ export function analyzeSpecializedGongfa(hero) {
  * 百艺实操反哺对口专精功法熟练度（安全卡点至 99/100，不越权改境界）
  * 在 mutateMvuData 回调内调用。
  */
-export function applyGongfaProficiencyGain(statData, domain, multiplier = 1) {
+export function applyGongfaProficiencyGain(statData, domain, multiplier = 1, state = null) {
   const hero = statData?.主角;
   if (!hero?.功法 || typeof hero.功法 !== 'object') return null;
-  const analysis = analyzeSpecializedGongfa(hero);
+  const analysis = analyzeSpecializedGongfa(hero, state);
   const top = analysis.active[domain];
   if (!top) return null;
 

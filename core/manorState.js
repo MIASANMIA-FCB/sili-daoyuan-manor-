@@ -1,5 +1,5 @@
 /**
- * 玄天仙庄状态管理、三品灵石经济、无损 v4→v5 迁移、楼层快照与全局增益计算
+ * 玄天仙庄状态管理、四品灵石经济、无损 v4→v5 迁移、楼层快照与全局增益计算
  * (v1.3.0 升级：新增 syncedMvuBuffs 差值锚点、pendingOps 预存队列与 floorSnapshots 楼层回溯快照)
  */
 
@@ -18,13 +18,21 @@ import {
   getLegacyStateStorageKey,
   getStateStorageKey,
   readJson,
+  showToast,
   writeJson,
 } from './stHostAdapter.js';
 import { analyzeSpiritRoot } from './spiritRootEngine.js';
 import { analyzeSpecializedGongfa } from './gongfaEngine.js';
-import { isItemCompatibleWithSlot } from './slotCompat.js';
+import { collectCompatibleSlotsForItem, isItemCompatibleWithSlot } from './slotCompat.js';
+import { getCachedAppraisal, getCachedManorRole } from './marketEngine.js';
+import { readItemLoreSnippet } from './companionLoreReader.js';
+
+import { featureDefaults } from './featureEngine.js';
+import { companionBonuses } from './hallCompanionEngine.js';
 
 const MAX_FLOOR_SNAPSHOTS = 24;
+// 浏览器配额不足时保留本会话最新账本，避免已写入 MVU、但旧游标仍然触发重结。
+const unsavedByChat = new Map();
 
 export function createDefaultFacilities() {
   const res = {};
@@ -52,7 +60,12 @@ export function createDefaultState() {
   }
   return {
     version: 5,
+    ...featureDefaults(),
+    branchSnapshots: {},
+    turnSerial: 0,
+    petFavorCredits: {},
     acquiredOpened: false,
+    fortuneOpened: false,
     unlockedCount: 2,
     buildings: { field: 1, alchemy: 1, forge: 1, pets: 1 },
     facilities: createDefaultFacilities(),
@@ -70,6 +83,19 @@ export function createDefaultState() {
     floorSnapshots: {},
     legacyTagAudit: {},
   };
+}
+
+// 旧预存记录原价，含 0 的新字段始终优先。历史单、分支快照和导入档同样只转换一次。
+export function opCostLow(payload) {
+  const cost = Number(payload?.costLow ?? (Number(payload?.costMid ?? 0) * 100));
+  return Number.isSafeInteger(Math.round(cost)) && cost >= 0 ? Math.round(cost) : NaN;
+}
+
+function migrateCosts(snap) {
+  for (const op of [...(snap?.pendingOps || []), ...(snap?.lastTurnOps || [])]) {
+    const p = op?.payload;
+    if (p && p.costLow == null && p.costMid != null && Number.isFinite(opCostLow(p))) p.costLow = opCostLow(p);
+  }
 }
 
 export function normalizeState(raw) {
@@ -104,23 +130,31 @@ export function normalizeState(raw) {
     legacyTagAudit: raw.legacyTagAudit && typeof raw.legacyTagAudit === 'object' ? { ...raw.legacyTagAudit } : {},
   };
 
+  for (const [k, fallback] of Object.entries(featureDefaults())) {
+    if (fallback && typeof fallback === 'object' && !Array.isArray(fallback)) st[k] = { ...fallback, ...(raw[k] || {}) };
+  }
+  migrateCosts(st);
+  for (const snap of Object.values(st.floorSnapshots)) migrateCosts(snap);
+  st.branchSnapshots = { ...(raw.branchSnapshots || {}) };
+  for (const snap of Object.values(st.branchSnapshots)) migrateCosts(snap);
+
   if (raw.facilities && typeof raw.facilities === 'object') {
     for (const [hallId, slots] of Object.entries(HALL_FACILITY_SLOTS)) {
       for (const s of slots) {
         const saved = raw.facilities?.[hallId]?.[s.id];
         if (saved && typeof saved === 'object') {
           const eq = saved.equipped && saved.equipped.name ? saved.equipped : null;
-          const eqOk = eq && isItemCompatibleWithSlot(hallId, s.id, eq.name, eq.typeText, eq.desc);
+          // 已装配原物可能来自旧版短描述。新装配仍按槽位校验，读档时不因描述规则变化丢弃原引用。
           st.facilities[hallId][s.id] = {
             tier: Math.max(1, Math.min(9, Number(saved.tier) || 1)),
-            equipped: eqOk ? eq : null,
+            equipped: eq,
           };
         }
       }
     }
   }
   // 老存档兼容：已有任何建设/种植/升级进度则自动视为已开辟，免重复扣灵石
-  if (raw.acquiredOpened === undefined) {
+  {
     const hasLegacyProgress =
       (Number(raw.unlockedCount) || 0) > 2 ||
       (Number(raw.totalHarvested) || 0) > 0 ||
@@ -129,9 +163,13 @@ export function normalizeState(raw) {
       Object.values(st.facilities).some(hall =>
         Object.values(hall).some(s => (s.tier || 1) > 1 || Boolean(s.equipped))
       );
-    st.acquiredOpened = hasLegacyProgress;
-  } else {
     st.acquiredOpened = Boolean(raw.acquiredOpened);
+    st.fortuneOpened = Boolean(raw.fortuneOpened || (!st.acquiredOpened && (
+      hasLegacyProgress || st.stationedPets.length || Object.values(st.hallCompanions).some(Boolean) ||
+      st.lastTurnOps.length || st.syncedMvuBuffs.alchemySuccess || st.syncedMvuBuffs.forgeSuccess
+    )));
+    // 更早版本没有开庄字段，保留其自动迁移标志。
+    if (raw.acquiredOpened === undefined && st.fortuneOpened) st.acquiredOpened = true;
   }
   st.unlockedCount = Math.max(1, Math.min(9, Number(st.unlockedCount) || 2));
 
@@ -144,12 +182,15 @@ export function normalizeState(raw) {
     const dropKey = snapKeys.shift();
     delete st.floorSnapshots[String(dropKey)];
   }
+  for (const key of Object.keys(st.branchSnapshots)) {
+    if (!Object.hasOwn(st.floorSnapshots, key.split(':')[0])) delete st.branchSnapshots[key];
+  }
   return st;
 }
 
 export function loadManorState() {
   const keyV5 = getStateStorageKey();
-  const savedV5 = readJson(keyV5, null);
+  const savedV5 = unsavedByChat.get(keyV5) || readJson(keyV5, null);
   if (savedV5) return normalizeState(savedV5);
 
   // 无损自动迁移旧版 v4 存档
@@ -162,14 +203,25 @@ export function loadManorState() {
   return createDefaultState();
 }
 
-export function saveManorState(state) {
+export function saveManorState(state, storageKey = getStateStorageKey()) {
   const norm = normalizeState(state);
-  writeJson(getStateStorageKey(), norm);
+  if (writeJson(storageKey, norm)) unsavedByChat.delete(storageKey);
+  else {
+    unsavedByChat.set(storageKey, structuredClone(norm));
+    showToast('本地存档写入失败，进度暂存于本页。请在关闭或刷新前导出仙庄存档并检查浏览器存储空间。', 'error');
+  }
   return norm;
+}
+
+function extraSnapshot(state) {
+  const defaults = { ...featureDefaults(), turnSerial: 0, petFavorCredits: {}, lastTurnOps: [], fortuneOpened: false };
+  for (const key of Object.keys(defaults)) defaults[key] = structuredClone(state[key] ?? defaults[key]);
+  return defaults;
 }
 
 export function extractCompactSnapshot(state) {
   return {
+    ...extraSnapshot(state),
     acquiredOpened: Boolean(state.acquiredOpened),
     unlockedCount: state.unlockedCount,
     buildings: structuredClone(state.buildings),
@@ -185,6 +237,8 @@ export function extractCompactSnapshot(state) {
 
 export function applyCompactSnapshot(state, snap) {
   if (!snap || typeof snap !== 'object') return state;
+  const restoreLast = !Array.isArray(snap.lastTurnOps) ? state.lastTurnOps : snap.lastTurnOps;
+  Object.assign(state, extraSnapshot({ ...snap, lastTurnOps: restoreLast }));
   state.acquiredOpened = snap.acquiredOpened !== undefined ? Boolean(snap.acquiredOpened) : state.acquiredOpened;
   state.unlockedCount = snap.unlockedCount ?? state.unlockedCount;
   state.buildings = structuredClone(snap.buildings || state.buildings);
@@ -210,34 +264,36 @@ export function importManorStateJson(jsonStr) {
 
 /**
  * 解析当前存档的仙庄归属模式：
- * - innate：天生拥有「真·种田流」气运（且未受压制），享先天福地加成与 1.0x 标准造价
- * - acquired：无气运但已耗费 10 上品灵石后天开辟随身洞府，享全部五殿玩法（造价 1.25x，初始 1 亩灵田）
+ * - innate：天生拥有任一种田气运（且未受压制），享先天福地加成与 1.0x 标准造价
+ * - acquired：无气运但已耗费 50 中品灵石后天开辟随身洞府，享全部五殿玩法（造价 1.25x，初始 1 亩灵田）
  * - locked：无气运且尚未开辟，进入「芥子辟界」引导页且后台 0 Token 静默
  */
 export function resolveManorAccessMode(state, statData) {
   const fortune = checkFarmingFortune(statData);
   const isInnate = Boolean(fortune.hasFortune && !fortune.suppressed);
-  const isAcquiredOpened = Boolean(state?.acquiredOpened);
+  const isGolden = isInnate && fortune.golden;
+  const isOrdinary = isInnate && !fortune.golden;
+  const isAcquiredOpened = Boolean(state?.acquiredOpened || state?.fortuneOpened);
   const isOpened = isInnate || isAcquiredOpened;
   const mode = isInnate ? 'innate' : isOpened ? 'acquired' : 'locked';
   const costMultiplier = isInnate ? 1.0 : ACQUIRED_COST_MULTIPLIER;
   return {
     mode,
-    isInnate,
+    isInnate, isGolden, isOrdinary,
     isAcquired: !isInnate && isOpened,
     isOpened,
     fortune,
     costMultiplier,
-    badgeLabel: isInnate ? '先天仙庄 · 真种田流' : isOpened ? '后天随身洞府' : '芥子辟界 · 未开辟',
-    shortName: isInnate ? '玄天仙庄' : '随身洞府',
-    narrativeVenue: isInnate ? '随身「玄天仙庄」' : '后天开辟的随身芥子洞府',
+    badgeLabel: isGolden ? '先天仙庄 · 真种田流' : isOrdinary ? '随身灵庄 · 种田流' : isOpened ? '后天随身洞府' : '芥子辟界 · 未开辟',
+    shortName: isOrdinary ? '随身灵庄' : isInnate ? '玄天仙庄' : '随身洞府',
+    narrativeVenue: isOrdinary ? '随身灵庄' : isInnate ? '随身「玄天仙庄」' : '后天开辟的随身芥子洞府',
   };
 }
 
-export function applyManorCostMultiplier(rawCostMid, costMultiplier = 1) {
-  const raw = Math.max(0, Number(rawCostMid) || 0);
+export function applyManorCostMultiplier(rawCostLow, costMultiplier = 1, discountPercent = 0) {
+  const raw = Math.max(0, Number(rawCostLow) || 0);
   if (raw === 0) return 0;
-  return Math.max(1, Math.round(raw * (Number(costMultiplier) || 1)));
+  return Math.max(1, Math.round(raw * (Number(costMultiplier) || 1) * (100 - Math.max(0, Math.min(100, discountPercent || 0))) / 100));
 }
 
 export function getManorResonanceLevel(state) {
@@ -245,63 +301,82 @@ export function getManorResonanceLevel(state) {
   return Math.max(1, Math.min(5, Math.min(b.field || 1, b.alchemy || 1, b.forge || 1, b.pets || 1)));
 }
 
-/**
- * 三品灵石系统（仅中品 / 上品 / 极品，1:100 换算）
- */
+const STONES = [['下品灵石', 1], ['中品灵石', 100], ['上品灵石', 10000], ['极品灵石', 1000000]];
+
 export function readSpiritStones(statData) {
   const bag = statData?.主角?.储物袋 || {};
-  const mid = Math.max(0, Number(bag['中品灵石']?.数量 ?? 0) || 0);
-  const high = Math.max(0, Number(bag['上品灵石']?.数量 ?? 0) || 0);
-  const top = Math.max(0, Number(bag['极品灵石']?.数量 ?? 0) || 0);
-  return {
-    中品灵石: mid,
-    上品灵石: high,
-    极品灵石: top,
-    totalMid: mid + high * 100 + top * 10000,
-  };
+  const stones = { totalLow: 0 };
+  for (const [name, unit] of STONES) {
+    const n = Number(bag[name]?.数量);
+    stones[name] = Number.isSafeInteger(n) && n > 0 ? n : 0;
+    stones.totalLow += stones[name] * unit;
+  }
+  stones.totalMid = stones.totalLow / 100; // 仅保留旧读取接口
+  return stones;
 }
 
-export function applySpiritStoneSpendToBag(statData, costMid) {
-  const cost = Math.max(0, Math.round(Number(costMid) || 0));
-  if (cost === 0) return true;
+function distribute(stones, amount, maxUnit) {
+  for (let i = STONES.length - 1; i >= 0; i--) {
+    const [name, unit] = STONES[i];
+    if (unit > maxUnit) continue;
+    stones[name] += Math.floor(amount / unit);
+    amount %= unit;
+  }
+}
+
+function writeStones(statData, stones) {
+  const bag = (statData.主角 ??= {}).储物袋 ??= {};
+  for (const [name] of STONES) {
+    if (!stones[name]) delete bag[name];
+    else if (bag[name]) bag[name].数量 = stones[name];
+    else bag[name] = { 描述: '玄天界通行的' + name, 数量: stones[name] };
+  }
+}
+
+// 低品优先，只拆最后不足支付的那一枚高品。找零与其他存量分别计算，杜绝自动升品。
+export function applySpiritStoneSpendToBag(statData, costLow) {
+  if (!Number.isSafeInteger(costLow) || costLow < 0) return false;
+  if (!costLow) return true;
   const stones = readSpiritStones(statData);
-  if (stones.totalMid < cost) return false;
-
-  const remaining = stones.totalMid - cost;
-  const newTop = Math.floor(remaining / 10000);
-  const newHigh = Math.floor((remaining % 10000) / 100);
-  const newMid = remaining % 100;
-
-  if (!statData.主角) statData.主角 = {};
-  if (!statData.主角.储物袋 || typeof statData.主角.储物袋 !== 'object') statData.主角.储物袋 = {};
-  const bag = statData.主角.储物袋;
-
-  const setStone = (k, qty, desc) => {
-    if (qty > 0) {
-      bag[k] = { 描述: bag[k]?.描述 || desc, 数量: qty };
-    } else if (bag[k]) {
-      delete bag[k];
+  if (!Number.isSafeInteger(stones.totalLow) || stones.totalLow < costLow) return false;
+  let due = costLow;
+  for (const [name, unit] of STONES) {
+    const used = Math.min(stones[name], Math.ceil(due / unit));
+    stones[name] -= used;
+    due -= used * unit;
+    if (due <= 0) {
+      distribute(stones, -due, unit / 100);
+      writeStones(statData, stones);
+      return true;
     }
-  };
-  setStone('极品灵石', newTop, '天地灵脉凝结的至纯极品灵石');
-  setStone('上品灵石', newHigh, '蕴含磅礴灵气的上品灵石');
-  setStone('中品灵石', newMid, '玄天界通用中品灵石');
+  }
+  return false;
+}
+
+// 交割按该品类实际计价品阶及其下级找零，不顺手合并袋中原有灵石。
+export function creditSpiritStones(statData, incomeLow, maximumUnitLow = 1) {
+  const stones = readSpiritStones(statData);
+  if (!Number.isSafeInteger(incomeLow) || incomeLow < 0 || !Number.isSafeInteger(stones.totalLow + incomeLow)
+      || !STONES.some(([,u]) => u === maximumUnitLow)) return false;
+  if (incomeLow) {
+    distribute(stones, incomeLow, maximumUnitLow);
+    writeStones(statData, stones);
+  }
   return true;
 }
 
-export function formatStoneCost(midUnits) {
-  const val = Math.max(0, Math.round(Number(midUnits) || 0));
-  if (val === 0) return '免费';
-  if (val >= 10000 && val % 10000 === 0) return `${val / 10000} 极品灵石`;
-  if (val >= 10000) {
-    const top = Math.floor(val / 10000);
-    const hi = Math.floor((val % 10000) / 100);
-    const mid = val % 100;
-    return `${top}极品${hi ? ` ${hi}上品` : ''}${mid ? ` ${mid}中品` : ''}`;
+export function formatStoneCost(lowUnits, maximumUnitLow = 1000000) {
+  let left = Math.max(0, Math.round(Number(lowUnits) || 0));
+  if (!left) return '免费';
+  const parts = [];
+  for (let i = STONES.length - 1; i >= 0; i--) {
+    const [name, unit] = STONES[i];
+    if (unit > maximumUnitLow) continue;
+    const count = Math.floor(left / unit);
+    if (count) parts.push(count + ' ' + name.slice(0, 2));
+    left %= unit;
   }
-  if (val >= 100 && val % 100 === 0) return `${val / 100} 上品灵石`;
-  if (val >= 100) return `${Math.floor(val / 100)}上品 ${val % 100}中品`;
-  return `${val} 中品灵石`;
+  return parts.join(' ') + '灵石';
 }
 
 export function getSlotEffectiveTier(slotState) {
@@ -328,7 +403,8 @@ export function sanitizeMissingEquippedItems(state, statData) {
       if (!eq?.name) continue;
       const inArtifacts = Boolean(artifacts[eq.name] && artifacts[eq.name].状态 !== '已损毁');
       const inBag = Number(bag[eq.name]?.数量 || 0) > 0;
-      if (!inArtifacts && !inBag) {
+      const available = eq.source === 'artifact' ? inArtifacts : eq.source === 'bag' ? inBag : inArtifacts || inBag;
+      if (!available) {
         removed.push({ hallId, slotId: s.id, name: eq.name });
         slotSt.equipped = null;
       }
@@ -344,11 +420,13 @@ export function computeManorBonuses(state, statData) {
   const hero = statData?.主角 || {};
   const accessMode = resolveManorAccessMode(state, statData);
   const root = analyzeSpiritRoot(hero);
-  const gongfa = analyzeSpecializedGongfa(hero);
+  const gongfa = analyzeSpecializedGongfa(hero, state);
   const manorLv = getManorResonanceLevel(state);
-  const innateFieldGrowth = accessMode.isInnate ? INNATE_FORTUNE_BONUS.fieldGrowthPct : 0;
-  const innateAlchSuccess = accessMode.isInnate ? INNATE_FORTUNE_BONUS.alchemySuccess : 0;
-  const innateForgeSuccess = accessMode.isInnate ? INNATE_FORTUNE_BONUS.forgeSuccess : 0;
+  const companion = companionBonuses(state, statData);
+  const innateYield = accessMode.isOrdinary ? 15 : 0;
+  const innateFieldGrowth = accessMode.isGolden ? INNATE_FORTUNE_BONUS.fieldGrowthPct : 0;
+  const innateAlchSuccess = accessMode.isGolden ? INNATE_FORTUNE_BONUS.alchemySuccess : 0;
+  const innateForgeSuccess = accessMode.isGolden ? INNATE_FORTUNE_BONUS.forgeSuccess : 0;
 
   const fLv = state.buildings.field || 1;
   const aLv = state.buildings.alchemy || 1;
@@ -379,19 +457,19 @@ export function computeManorBonuses(state, statData) {
     facFieldGrowth +
     root.bonuses.growthPct +
     (gfField.growthPct || 0) +
-    innateFieldGrowth;
+    innateFieldGrowth + companion.growth;
   const fieldMutatePct =
     bFieldMutate +
     manorMutateBonus +
     facFieldMutate +
     root.bonuses.mutatePct +
-    (gfField.mutatePct || 0);
+    (gfField.mutatePct || 0) + companion.mutate;
   const fieldYieldBonusPct =
     bFieldYield +
     (fTier('field', 'water') - 1) * 3 +
     (fTier('field', 'tool') - 1) * 2 +
     root.bonuses.yieldBonusChance +
-    (gfField.doubleHarvestChance || 0);
+    (gfField.doubleHarvestChance || 0) + innateYield + companion.yieldBonus;
   const fieldAccelDiscountPct = Math.min(75, bAccelDiscount + (gfField.accelDiscountPct || 0));
 
   // 3. 炼丹房
@@ -413,17 +491,17 @@ export function computeManorBonuses(state, statData) {
     root.bonuses.alchemySuccess +
     (gfAlch.successPct || 0) +
     manorAlchGongfa +
-    innateAlchSuccess
+    innateAlchSuccess + companion.alchemy
   );
   const alchemyQualityPct = Math.round(
     bAlchQuality +
     (fTier('alchemy', 'purify') - 1) * 2.5 +
     (fTier('alchemy', 'condense') - 1) * 2 +
     root.bonuses.alchemyQualityPct +
-    (gfAlch.qualityPct || 0)
+    (gfAlch.qualityPct || 0) + companion.alchemyQuality
   );
-  const alchemyDoublePillChance = Math.min(85, bAlchDoublePill + (gfAlch.doublePillChance || 0));
-  const alchemyProtectHerbChance = Math.min(85, (aLv >= 4 ? 20 : 0) + (gfAlch.protectMainHerbChance || 0));
+  const alchemyDoublePillChance = Math.min(85, bAlchDoublePill + (gfAlch.doublePillChance || 0) + companion.doublePill);
+  const alchemyProtectHerbChance = Math.min(85, (aLv >= 4 ? 20 : 0) + (gfAlch.protectMainHerbChance || 0) + companion.protectHerb);
 
   // 4. 炼器房
   const bForgeSuccess = [0, 0, 8, 16, 26, 38][fgLv] || 0;
@@ -445,14 +523,14 @@ export function computeManorBonuses(state, statData) {
     root.bonuses.forgeSuccess +
     (gfForge.successPct || 0) +
     manorForgeGongfa +
-    innateForgeSuccess
+    innateForgeSuccess + companion.forge
   );
   const forgeRepairPerTurn =
     bForgeRepair +
     (fTier('forge', 'nourish') - 1) * 1 +
     (root.bonuses.forgeRepairBonus || 0) +
-    (gfForge.repairPerTurn || 0);
-  const forgeProtectMatChance = Math.min(85, bForgeProtectMat + (gfForge.protectMatChance || 0));
+    (gfForge.repairPerTurn || 0) + companion.forgeRepair;
+  const forgeProtectMatChance = Math.min(85, bForgeProtectMat + (gfForge.protectMatChance || 0) + companion.protectMat);
 
   // 5. 灵宠房
   const bPetExtraSlots = [0, 0, 1, 1, 2, 3][pLv] || 0;
@@ -465,17 +543,20 @@ export function computeManorBonuses(state, statData) {
   const petsObj = statData?.灵宠 && typeof statData.灵宠 === 'object' ? statData.灵宠 : {};
   const activePets = (state.stationedPets || []).filter(n => Boolean(petsObj[n]));
   const petSpeedBonusPct = activePets.length > 0
-    ? activePets.length * (12 + (fTier('pets', 'spring') - 1) * 2) + bPetSpeed + root.bonuses.petSpeedPct + (gfPets.petSpeedPct || 0)
+    ? activePets.length * (12 + (fTier('pets', 'spring') - 1) * 2) + bPetSpeed + root.bonuses.petSpeedPct + (gfPets.petSpeedPct || 0) + companion.petSpeed
     : 0;
-  const petFeedBoostPct = bPetFeedBoost + (fTier('pets', 'bowl') - 1) * 5 + (gfPets.feedBoostPct || 0);
+  const petFeedBoostPct = bPetFeedBoost + (fTier('pets', 'bowl') - 1) * 5 + (gfPets.feedBoostPct || 0) + companion.feed;
   const petTurnGrowth = (pLv >= 3 ? pLv - 1 : 0) + (gfPets.turnGrowth || 0);
   const petTurnFavor = (pLv >= 4 ? 1 : 0) + (gfPets.turnFavor || 0);
 
   const heroMpFeedPerTurn = ([0, 0, 5, 10, 18, 30][manorLv] || 0) + (gongfa.active.manor?.values?.heroFeedBonus || 0);
-  const heroExpFeedPerTurn = [0, 0, 0, 2, 4, 8][manorLv] || 0;
+  const heroSpiritFeedPerTurn = [0, 0, 2, 4, 6, 8][manorLv] || 0;
+  const heroHeartFeedPerTurn = manorLv >= 3 ? 1 : 0;
 
   const breakdown = {
+    companion,
     alchemy: {
+      companion: companion.alchemy,
       building: bAlchSuccess,
       resonance: manorCraftSuccess,
       facilities: facAlchSuccess,
@@ -484,6 +565,7 @@ export function computeManorBonuses(state, statData) {
       innate: innateAlchSuccess,
     },
     forge: {
+      companion: companion.forge,
       building: bForgeSuccess,
       resonance: manorCraftSuccess,
       facilities: facForgeSuccess,
@@ -492,6 +574,7 @@ export function computeManorBonuses(state, statData) {
       innate: innateForgeSuccess,
     },
     fieldGrowth: {
+      companion: companion.growth,
       building: bFieldGrowth,
       resonance: manorBonusPct,
       facilities: facFieldGrowth,
@@ -501,6 +584,7 @@ export function computeManorBonuses(state, statData) {
       innate: innateFieldGrowth,
     },
     fieldMutate: {
+      companion: companion.mutate,
       building: bFieldMutate,
       resonance: manorMutateBonus,
       facilities: facFieldMutate,
@@ -526,6 +610,8 @@ export function computeManorBonuses(state, statData) {
     fieldAccelDiscountPct,
     alchemySuccessBonus,
     alchemyQualityPct,
+    alchemyMentorExp: companion.alchemyMentorExp,
+    forgeMentorExp: companion.forgeMentorExp,
     alchemyDoublePillChance,
     alchemyProtectHerbChance,
     forgeSuccessBonus,
@@ -538,7 +624,10 @@ export function computeManorBonuses(state, statData) {
     petTurnGrowth,
     petTurnFavor,
     heroMpFeedPerTurn,
-    heroExpFeedPerTurn,
+    heroSpiritFeedPerTurn,
+    heroHeartFeedPerTurn,
+    innateYield,
+    companion,
     breakdown,
   };
 }
@@ -586,41 +675,87 @@ export function computeCraftSyncDelta(rawMvuStatData, syncedMvuBuffs, effBonuses
   };
 }
 
-export function collectSwappableItems(statData, hallId, slotDef) {
+const HALL_TITLE_MAP = { field: '灵药园', alchemy: '炼丹房', forge: '炼器房', pets: '灵宠房' };
+
+function findEquippedSlotInfo(state, itemName) {
+  if (!state?.facilities || !itemName) return null;
+  for (const [hId, slots] of Object.entries(state.facilities)) {
+    for (const [sId, slotObj] of Object.entries(slots || {})) {
+      if (slotObj?.equipped?.name === itemName) {
+        const slotName = (HALL_FACILITY_SLOTS[hId] || []).find((s) => s.id === sId)?.slotName || sId;
+        return {
+          hallId: hId,
+          slotId: sId,
+          slotKey: `${hId}:${sId}`,
+          label: `已在${HALL_TITLE_MAP[hId] || hId}镇守`,
+          detail: `${HALL_TITLE_MAP[hId] || hId}·${slotName}`,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+export function collectSwappableItems(statData, hallId, slotDef, state = null) {
   const results = [];
   const artifacts = statData?.主角?.器物 || {};
   const bag = statData?.主角?.储物袋 || {};
   const slotId = slotDef?.id;
+  const targetKey = `${hallId}:${slotId}`;
+
+  const resolveTier = (name, obj, cached) => {
+    const loreText = readItemLoreSnippet(name, 0);
+    const localTier = detectItemTier(name, obj, loreText);
+    const facTier = cached?.facilityTier ? Math.max(1, Math.min(9, Math.round(Number(cached.facilityTier)))) : 0;
+    const semTier = cached?.tier ? Math.max(1, Math.min(9, Math.round(Number(cached.tier)))) : 0;
+    if (facTier) return Math.max(facTier, localTier);
+    if (semTier) return Math.max(semTier, localTier);
+    return localTier;
+  };
 
   for (const [name, obj] of Object.entries(artifacts)) {
     if (!obj || typeof obj !== 'object') continue;
     if (obj.状态 === '已损毁') continue;
     const typeText = String(obj.类型 || '');
     const desc = String(obj.描述 || '暂无描述');
-    if (!isItemCompatibleWithSlot(hallId, slotId, name, typeText, desc)) continue;
+    const cached = state ? getCachedAppraisal(state, 'gear', name, obj) : null;
+    const role = state ? getCachedManorRole(state, 'gear', name, obj) : null;
+    if (!isItemCompatibleWithSlot(hallId, slotId, name, typeText, desc, role)) continue;
+    const occupied = findEquippedSlotInfo(state, name);
+    const occupiedElsewhere = occupied && occupied.slotKey !== targetKey ? occupied : null;
     results.push({
       name,
       source: 'artifact',
       sourceLabel: '器物栏',
-      tier: detectItemTier(name, obj),
+      tier: resolveTier(name, obj, cached),
       levelText: String(obj.等级 || ''),
       typeText,
       desc,
+      compatSlots: collectCompatibleSlotsForItem(name, typeText, desc, role),
+      occupiedLabel: occupiedElsewhere ? occupiedElsewhere.label : '',
+      occupiedSlotKey: occupiedElsewhere ? occupiedElsewhere.slotKey : '',
     });
   }
 
   for (const [name, obj] of Object.entries(bag)) {
     if (!obj || typeof obj !== 'object' || Number(obj.数量 || 0) <= 0) continue;
     const desc = String(obj.描述 || '暂无描述');
-    if (!isItemCompatibleWithSlot(hallId, slotId, name, '', desc)) continue;
+    const cached = state ? getCachedAppraisal(state, 'bag', name, obj) : null;
+    const role = state ? getCachedManorRole(state, 'bag', name, obj) : null;
+    if (!isItemCompatibleWithSlot(hallId, slotId, name, '', desc, role)) continue;
+    const occupied = findEquippedSlotInfo(state, name);
+    const occupiedElsewhere = occupied && occupied.slotKey !== targetKey ? occupied : null;
     results.push({
       name,
       source: 'bag',
       sourceLabel: `储物袋×${obj.数量}`,
-      tier: detectItemTier(name, obj),
+      tier: resolveTier(name, obj, cached),
       levelText: '',
       typeText: '',
       desc,
+      compatSlots: collectCompatibleSlotsForItem(name, '', desc, role),
+      occupiedLabel: occupiedElsewhere ? occupiedElsewhere.label : '',
+      occupiedSlotKey: occupiedElsewhere ? occupiedElsewhere.slotKey : '',
     });
   }
 
@@ -629,7 +764,7 @@ export function collectSwappableItems(statData, hallId, slotDef) {
 }
 
 export function getFacilityUpgradeCost(nextTier) {
-  return FACILITY_TIER_COSTS[nextTier] || 12000;
+  return FACILITY_TIER_COSTS[nextTier] || 0;
 }
 
 export function getBuildingUpgradeCost(nextLv, hallId = 'field') {

@@ -3,15 +3,113 @@
     <div class="inline-drawer-toggle inline-drawer-header"><b>道渊 · 玄天仙庄</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
     <div class="inline-drawer-content">
       <section class="dy-ms-book" aria-label="仙庄设置">
-        <header><small>玄天界　／　洞府手札</small><h3>仙庄设置</h3><p>本轮操作先记入玉简，随下一轮正文结算。</p></header>
+        <header><small>玄天界　／　洞府手札</small><h3>仙庄设置</h3><p>四品灵石通用。预存先记入玉简，随下一轮正文结算。</p></header>
         <fieldset><legend>洞府入口</legend>
           <label><input type="checkbox" id="dy-manor-only-daoyuan" checked><span>仅在《道渊》角色卡中显示悬浮球</span></label>
-          <label><input type="checkbox" id="dy-manor-allow-acquired" checked><span>允许后天辟界<small>无「真·种田流」时可预存 10 上品灵石开辟洞府。未开辟前不注入仙庄提示词。</small></span></label>
+          <label><input type="checkbox" id="dy-manor-allow-acquired" checked><span>允许后天辟界<small>两种种田气运均可免费开庄。无此气运时可预存 50 中品灵石辟界。未开辟前不注入仙庄提示词。</small></span></label>
           <label><input type="checkbox" id="dy-manor-force-show"><span>在其他角色卡中强制显示<small>供调试时使用</small></span></label>
         </fieldset>
         <fieldset><legend>本轮预存</legend><label><input type="checkbox" id="dy-manor-auto-send" checked><span>显示「闭关推进本轮」快捷按钮</span></label></fieldset>
+        <fieldset class="dy-ms-ai"><legend>灵机解析通道</legend>
+          <div class="dy-ms-radios">
+            <label><input type="radio" name="dy-manor-ai-mode" id="dy-manor-mode-inline" value="inline" checked><span>随正文输出（默认）<small>在主模型回复末尾隐形附带仙庄标签，无需额外配置接口。</small></span></label>
+            <label><input type="radio" name="dy-manor-ai-mode" id="dy-manor-mode-standalone" value="standalone"><span>独立 API 解析（主模型零负担）<small>平时剧情对主模型 0 字符 0 Token 注入，每轮收尾由独立接口单次合并解析。</small></span></label>
+          </div>
+          <div id="dy-manor-standalone-box" class="dy-ms-standalone" hidden>
+            <div class="dy-ms-source-tabs">
+              <label><input type="radio" name="dy-manor-api-source" id="dy-manor-source-direct" value="direct" checked><span>OpenAI 兼容直连</span></label>
+              <label><input type="radio" name="dy-manor-api-source" id="dy-manor-source-st-profile" value="st_profile"><span>复用酒馆连接预设</span></label>
+            </div>
+            <div id="dy-manor-direct-panel" class="dy-ms-panel">
+              <div class="dy-ms-field">
+                <label class="dy-ms-fld-lbl" for="dy-manor-endpoint-select">已保存直连渠道（点击一键切换）</label>
+                <select id="dy-manor-endpoint-select" class="dy-ms-input"></select>
+              </div>
+              <div class="dy-ms-field">
+                <label class="dy-ms-fld-lbl" for="dy-manor-endpoint-name">渠道备注名</label>
+                <input type="text" id="dy-manor-endpoint-name" class="dy-ms-input" placeholder="渠道备注名，如：GG公益站 / DeepSeek" autocomplete="off">
+              </div>
+              <div class="dy-ms-field">
+                <label class="dy-ms-fld-lbl" for="dy-manor-api-url">接口地址 URL</label>
+                <input type="text" id="dy-manor-api-url" class="dy-ms-input" placeholder="如 https://api.example.com/v1" autocomplete="off">
+              </div>
+              <div class="dy-ms-field">
+                <label class="dy-ms-fld-lbl" for="dy-manor-api-key">API Key（仅存本地，绝不随存档导出）</label>
+                <div class="dy-ms-row">
+                  <input type="password" id="dy-manor-api-key" class="dy-ms-input" placeholder="sk-..." autocomplete="off">
+                  <button type="button" id="dy-manor-key-toggle" class="dy-ms-btn">显隐</button>
+                </div>
+              </div>
+              <div class="dy-ms-field">
+                <label class="dy-ms-fld-lbl" for="dy-manor-api-model">模型名称（可手填或下方下拉点选）</label>
+                <div class="dy-ms-row">
+                  <input type="text" id="dy-manor-api-model" class="dy-ms-input" placeholder="手填模型 ID 或点击拉取" autocomplete="off">
+                  <button type="button" id="dy-manor-fetch-models-btn" class="dy-ms-btn">拉取模型</button>
+                </div>
+                <select id="dy-manor-model-select" class="dy-ms-input" hidden></select>
+              </div>
+              <div class="dy-ms-grid-2">
+                <div class="dy-ms-field">
+                  <label class="dy-ms-fld-lbl" for="dy-manor-api-temp">温度（0~2）</label>
+                  <input type="number" id="dy-manor-api-temp" class="dy-ms-input" min="0" max="2" step="0.1" value="0.7">
+                </div>
+                <div class="dy-ms-field">
+                  <label class="dy-ms-fld-lbl" for="dy-manor-api-timeout">超时（毫秒）</label>
+                  <input type="number" id="dy-manor-api-timeout" class="dy-ms-input" min="5000" max="180000" step="1000" value="45000">
+                </div>
+              </div>
+              <label class="dy-ms-check-inline"><input type="checkbox" id="dy-manor-api-stream" checked><span>启用流式请求（推荐反代与思考模型开启）<small>兼容 SSE 流式与整包 JSON 双响应，显著提升反代站连通率。</small></span></label>
+              <div class="dy-ms-row dy-ms-btn-group">
+                <button type="button" id="dy-manor-save-api-btn" class="dy-ms-btn dy-ms-btn-gold">保存配置</button>
+                <button type="button" id="dy-manor-add-endpoint-btn" class="dy-ms-btn">另存新渠道</button>
+                <button type="button" id="dy-manor-del-endpoint-btn" class="dy-ms-btn dy-ms-btn-warn" disabled>删除渠道</button>
+                <button type="button" id="dy-manor-test-api-btn" class="dy-ms-btn">测试连接</button>
+              </div>
+            </div>
+            <div id="dy-manor-st-profile-panel" class="dy-ms-panel" hidden>
+              <div class="dy-ms-field">
+                <label class="dy-ms-fld-lbl" for="dy-manor-st-profile-select">酒馆 Connection Profile</label>
+                <select id="dy-manor-st-profile-select" class="dy-ms-input"></select>
+              </div>
+              <div class="dy-ms-row">
+                <button type="button" id="dy-manor-refresh-profiles-btn" class="dy-ms-btn">刷新预设</button>
+                <button type="button" id="dy-manor-test-st-profile-btn" class="dy-ms-btn dy-ms-btn-gold">测试连接</button>
+              </div>
+            </div>
+            <details class="dy-ms-adv">
+              <summary>预设管理与自定义提示词（导入预设 JSON / 自定义破限与预填）</summary>
+              <div class="dy-ms-adv-body">
+                <div class="dy-ms-field">
+                  <label class="dy-ms-fld-lbl" for="dy-manor-preset-select">当前解析预设</label>
+                  <select id="dy-manor-preset-select" class="dy-ms-input"></select>
+                </div>
+                <div class="dy-ms-row">
+                  <button type="button" id="dy-manor-preset-import-btn" class="dy-ms-btn">导入酒馆预设 JSON</button>
+                  <button type="button" id="dy-manor-preset-delete-btn" class="dy-ms-btn dy-ms-btn-warn" disabled>删除当前导入预设</button>
+                  <input type="file" hidden id="dy-manor-preset-import-file" accept=".json,application/json">
+                </div>
+                <p id="dy-manor-preset-summary" class="dy-ms-hint"></p>
+                <div class="dy-ms-field">
+                  <label class="dy-ms-fld-lbl" for="dy-manor-custom-system">自定义前置提示词（System 前置，可追加或在手动模式覆盖）</label>
+                  <textarea id="dy-manor-custom-system" class="dy-ms-textarea" rows="3" placeholder="留空则直接使用所选预设的前置设定"></textarea>
+                </div>
+                <div class="dy-ms-field">
+                  <label class="dy-ms-fld-lbl" for="dy-manor-custom-post">自定义后置交接词（Post-History，置于材料切片之后）</label>
+                  <textarea id="dy-manor-custom-post" class="dy-ms-textarea" rows="2" placeholder="可选，追加于任务单与交接词之后"></textarea>
+                </div>
+                <label class="dy-ms-check-inline"><input type="checkbox" id="dy-manor-enable-prefill"><span>启用 Assistant 末尾预填<small>默认关闭以兼容 DeepSeek / OpenAI 严格 user 结尾限制；Claude 反代可按需勾选。</small></span></label>
+                <div class="dy-ms-field">
+                  <label class="dy-ms-fld-lbl" for="dy-manor-prefill-text">末尾预填内容</label>
+                  <input type="text" id="dy-manor-prefill-text" class="dy-ms-input" value="思考已结束。">
+                </div>
+              </div>
+            </details>
+            <div id="dy-manor-api-status" class="dy-ms-status" role="status" aria-live="polite">待命 · 独立 API 就绪</div>
+          </div>
+        </fieldset>
         <div class="dy-ms-actions">
           <button type="button" id="dy-manor-open-btn" class="menu_button">打开仙庄</button>
+          <button type="button" id="dy-manor-run-api-btn" class="menu_button">立即解析 / 重试上轮</button>
           <button type="button" id="dy-manor-sync-portraits-btn" class="menu_button">同步立绘库</button>
           <button type="button" id="dy-manor-export-btn" class="menu_button">导出存档 JSON</button>
           <button type="button" id="dy-manor-import-btn" class="menu_button">导入存档 JSON</button>

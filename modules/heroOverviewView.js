@@ -1,6 +1,7 @@
 /** 道主玉册 · 仅使用引擎的结算投影。 */
 import { HALL_FACILITY_SLOTS, MANOR_RESONANCE, getBuildingTierInfo } from '../core/manorData.js';
 import { GONGFA_DOMAINS } from '../core/gongfaEngine.js';
+import { seated } from '../core/hallCompanionEngine.js';
 import { resolveUserPortrait } from './portraitManager.js';
 import { esc } from './facilityUpgradeView.js';
 import { getHomeArtUrl, getSealIconUrl } from './assetRegistry.js';
@@ -109,6 +110,7 @@ const sourceNames = {
   gongfa: '功法',
   pets: '灵宠',
   innate: '先天福地',
+  companion: '伴修',
 };
 const colors = {
   base: '#c5c5ad',
@@ -119,6 +121,7 @@ const colors = {
   gongfa: '#d19c80',
   pets: '#bbbf84',
   innate: '#edcf91',
+  companion: '#8acdcf',
 };
 const chapter = (n, title, detail = '') =>
   `<header class="folio-heading"><span>${n}</span><div><h3>${title}</h3>${detail ? `<p>${detail}</p>` : ''}</div></header>`;
@@ -136,6 +139,19 @@ function craft(title, id, skill, rate, detail) {
   return `<article class="folio-craft ${id}"><div class="folio-ring"><svg class="ov-ring-svg" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="44" fill="none" stroke="#2e4948" stroke-width="4"/><circle cx="50" cy="50" r="44" fill="none" stroke="${id === 'alchemy' ? '#dbba7f' : '#9bd4c1'}" stroke-width="4" pathLength="100" stroke-dasharray="${value} 100" transform="rotate(-90 50 50)"/></svg><div><b>${value}</b><small>熟练度</small></div></div>
  <div><div class="folio-eyebrow">${esc(skill.阶级 || '未入门')}</div><h4>${title}</h4><p>成功率 ${rate}% · 累计 ${Number(skill.次数) || 0} 次</p><small>${detail}</small></div></article>`;
 }
+function companionSources(ctx) {
+  const halls = {field:'灵药园',alchemy:'炼丹房',forge:'炼器房',pets:'灵宠房'};
+  const entries = Object.entries(halls).map(([id,title])=>{
+    const p = seated(ctx.state,ctx.stat,id);
+    if (!p) return '';
+    const status = p.presence === 'remote' ? '远游留韵 · 半效' : p.presence === 'paused' ? '调息暂歇' : '在席协理';
+    return `<article><h4>${title} · ${esc(p.name)}</h4>
+      <small>${esc(p.specialty)} · ${status}</small><p>${esc(p.effect)}</p></article>`;
+  }).join('');
+  if (!entries) return '';
+  return `<section class="folio-paper">${chapter('肆','四殿伴修','以下为各席贡献，已计入对应收益。双丹、护药与护材各以 85% 为限。')}
+    <div class="xy-folio-seats">${entries}</div></section>`;
+}
 export function renderHeroCompassTab(ctx) {
   const { hero, bonuses: b, craftSync: c } = ctx,
     bd = b.breakdown;
@@ -144,7 +160,7 @@ export function renderHeroCompassTab(ctx) {
     avatar = resolveUserPortrait(name);
   const passives = [
     ['每轮回灵', `+${b.heroMpFeedPerTurn}`],
-    ['每轮修为', `+${b.heroExpFeedPerTurn}`],
+    ['神识 / 道心', `+${b.heroSpiritFeedPerTurn} / +${b.heroHeartFeedPerTurn}`],
     ['法宝损耗', `−${b.forgeRepairPerTurn}%/轮`],
     ['灵宠自养', `+${b.petTurnGrowth} 修 / +${b.petTurnFavor} 亲`],
   ];
@@ -160,7 +176,7 @@ export function renderHeroCompassTab(ctx) {
  ${breakdown('炼丹成功率', c.alchemy.targetMvu, { base: c.alchemy.intrinsicBase, ...bd.alchemy }, 99)}
  ${breakdown('炼器成功率', c.forge.targetMvu, { base: c.forge.intrinsicBase, ...bd.forge }, 99)}
  ${breakdown('灵田生长加速', b.fieldGrowthPct, bd.fieldGrowth, 220)}
- ${breakdown('灵植珍稀变异', b.fieldMutatePct, bd.fieldMutate, 100)}</div></section></article>`;
+ ${breakdown('灵植珍稀变异', b.fieldMutatePct, bd.fieldMutate, 100)}</div></section>${companionSources(ctx)}</article>`;
 }
 export function renderHeroRootsAndManorTab(ctx, uiState) {
   const { state, bonuses: b } = ctx,
@@ -194,7 +210,8 @@ export function renderHeroRootsAndManorTab(ctx, uiState) {
       return `<div class="folio-hall"><img src="${getSealIconUrl(id)}" alt=""><div><h4>${label} · Lv.${lv} ${esc(tier.name)}</h4><p>${esc(tier.bonusText)}</p>${eq.length ? `<small>镇殿原物　${eq.map((x) => `${esc(x.name)}（${esc(x.tier)} 阶）`).join('、')}</small>` : ''}</div><button type="button" class="pill-btn" data-jump-hall="${id}">入殿 ›</button></div>`;
     })
     .join('');
-  return `<article class="jade-folio"><header class="folio-title"><div class="folio-eyebrow">道主玉册　／　下卷</div><h2>灵根命格</h2><p>主脉十成，副脉七成。逐条查阅品阶与百艺所得。</p></header>
+  return `<article class="jade-folio"><header class="folio-title"><div class="folio-eyebrow">道主玉册　／　中卷</div><h2>灵根命格</h2><p>主脉十成，副脉七成。逐条查阅品阶与百艺所得。</p>
+ <p>${ctx.accessMode?.isGolden ? '真·种田流 · 生长加快 15%，成丹与成器各加 5 个百分点。' : ctx.accessMode?.isOrdinary ? '种田流 · 额外丰产率加 15 个百分点，怀璧易招窥伺。' : '后天洞府 · 建设与催熟耗石为常价的 1.25 倍。'}</p></header>
  <section class="folio-paper">${chapter('壹', '主副灵根', '天 ×2.5　地 ×2.0　玄 ×1.5　黄 ×1.0　凡 ×0.6　废 ×0.3')}<div class="folio-roots">${roots || '<p>尚未探明灵根。</p>'}</div>
  ${r.loreText ? `<button class="folio-lore-btn" data-toggle-root-lore="1" type="button" aria-expanded="${Boolean(uiState.rootLoreOpen)}">${uiState.rootLoreOpen ? '收起' : '展开'}灵根设定原文 ${uiState.rootLoreOpen ? '▴' : '▾'}</button>${uiState.rootLoreOpen ? `<blockquote>${esc(r.loreText)}</blockquote>` : ''}` : ''}</section>
  <section class="folio-paper">${chapter('贰', '百艺护道', `已习 ${b.gongfa?.totalLearned || 0} 类专精功法`)}<div class="folio-domains">${domains}</div></section>

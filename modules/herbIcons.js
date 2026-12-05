@@ -3,6 +3,7 @@
  */
 
 import { parseItemTag } from '../core/itemTagParser.js';
+import { getCachedManorRole } from '../core/marketEngine.js';
 import { getHerbImageUrl } from './assetRegistry.js';
 
 // 硬性黑名单（无 AI 标签时的旧存档兜底）
@@ -10,15 +11,21 @@ const NON_PLANT_NAME_RE = /(灵石|仙石|仙玉|灵玉|贡献|积分|原石|矿
 
 const PLANT_NAME_RE = /(草|花|莲|荷|兰|梅|桃|菊|牡丹|昙|葩|芝|菌|菇|茸|耳|参|根|根须|薯|首乌|黄精|茯苓|姜|果|实|枣|梨|莓|籽|种子|幼苗|芽|苗|叶|茶叶|藤|蔓|竹|柳|松|柏|灵植|仙植|灵药|仙药|灵谷|灵稻|灵麦|灵苞|菩提|雪莲|朱果|火莲|青莲|彼岸|还魂|建木|扶桑|灵木|神木|雷击木)/;
 
-export function isPlantableItem(name, itemObj) {
+export function isPlantableItem(name, itemObj, state = null) {
   const n = String(name || '').trim();
   if (!n) return false;
 
-  // 1. 优先采信正文 AI 打标
+  // 1. 优先采信仙庄私有缓存 manorRole（v1.9.0 无痕鉴宝）
+  if (state) {
+    const cachedRole = getCachedManorRole(state, 'bag', n, itemObj);
+    if (cachedRole) return cachedRole.kind === 'herb';
+  }
+
+  // 2. 兼容老存档描述中的旧微标签
   const tag = parseItemTag(itemObj?.描述);
   if (tag) return tag.kind === 'herb';
 
-  // 2. 旧存档无标签兜底
+  // 3. 旧存档无标签兜底
   if (NON_PLANT_NAME_RE.test(n)) return false;
   const type = String(itemObj?.类型 || itemObj?.分类 || '');
   if (/(灵植|灵药|草药|种子|灵果|药材)/.test(type)) return true;
@@ -27,9 +34,15 @@ export function isPlantableItem(name, itemObj) {
 
 /**
  * 决定一株灵植对应 8 张手绘灵植图中的哪一张：
- * 优先直接读取正文 AI 选定的【灵植:xxx】，无标签时按名称+描述智能匹配
+ * 优先读取私有缓存 manorRole，其次旧微标签，无标签时按名称+描述智能匹配
  */
-export function resolveHerbImageKey(name, desc = '') {
+export function resolveHerbImageKey(name, desc = '', state = null) {
+  if (state && name) {
+    const cachedRole = getCachedManorRole(state, 'bag', name);
+    if (cachedRole && cachedRole.kind === 'herb' && cachedRole.herbKey) {
+      return cachedRole.herbKey;
+    }
+  }
   const tag = parseItemTag(desc);
   if (tag && tag.kind === 'herb' && tag.herbKey) {
     return tag.herbKey;
@@ -45,8 +58,8 @@ export function resolveHerbImageKey(name, desc = '') {
   return 'grass';
 }
 
-export function renderHerbSvg(name, desc = '', ready = false, size = 44) {
-  const key = resolveHerbImageKey(name, desc);
+export function renderHerbSvg(name, desc = '', ready = false, size = 44, state = null) {
+  const key = resolveHerbImageKey(name, desc, state);
   const url = getHerbImageUrl(key);
   const safeAlt = String(name || '灵植').replace(/"/g, '&quot;');
   return `<div class="herb-art-wrap ${ready ? 'is-ready' : ''}" style="width:${size}px;height:${size}px;">

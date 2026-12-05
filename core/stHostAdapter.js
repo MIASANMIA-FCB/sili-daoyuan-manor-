@@ -15,10 +15,63 @@ export const DEFAULT_SETTINGS = {
   allowAcquiredManor: true, // v1.5.0：允许无「真·种田流」气运角色耗费灵石后天开辟随身洞府
   forceShow: false,
   autoSend: true, // v1.3.0 映射为「显示闭关推进本轮快捷按钮」
+  // v1.9.0 新增双通道灵机解析与预设管理配置（仅存本地设置键，绝不随仙庄存档 JSON 导出）
+  aiMode: 'inline', // 'inline'（随正文输出，默认） | 'standalone'（独立 API 解析）
+  apiSource: 'direct', // 'direct'（OpenAI 兼容直连） | 'st_profile'（复用酒馆连接预设）
+  apiUrl: '', // 直连地址（兼容域名、/v1 或完整 /v1/chat/completions）
+  apiKey: '', // 仅存本地 localStorage 设置项，严禁随存档导出
+  apiModel: '', // 模型 ID
+  stProfileId: '', // 酒馆 ConnectionManager 连接预设 ID 或名称
+  apiTimeoutMs: 45000, // 请求超时毫秒
+  apiTemperature: 0.7, // 采样温度
+  apiStream: true, // v1.9.1：启用 SSE 流式请求（推荐反代与思考模型开启）
+  activeEndpointId: '', // v1.9.1：当前激活的已保存直连渠道 ID
+  savedApiEndpoints: [], // v1.9.1：[{ id, name, apiUrl, apiKey, apiModel, apiTemperature, apiTimeoutMs, apiStream, cachedModels }]（严禁随游戏存档导出）
+  cachedModels: [], // v1.9.1：最近一次拉取到的模型列表缓存
+  activePresetId: 'builtin_mvu', // 'builtin_mvu' | 'manual' | 'user:<id>'
+  savedPresets: [], // [{ id, name, prePrompts, postPrompts, assistantPrefill }]
+  customSystemPrompt: '', // 自定义前置 System 提示词
+  customPostPrompt: '', // 自定义后置交接词
+  enablePrefill: false, // 是否追加末尾 Assistant 预填（默认关闭以兼容严格 user 结尾接口）
+  prefillText: '思考已结束。', // 启用末尾预填时的 Assistant 文本
 };
+
+export function listSTConnectionProfiles() {
+  const ctx = getSTContext();
+  const hw = getHostWindow();
+  const raw =
+    ctx?.extensionSettings?.connectionManager?.profiles ||
+    hw?.extension_settings?.connectionManager?.profiles ||
+    [];
+  const arr = Array.isArray(raw) ? raw : Object.values(raw || {});
+  return arr
+    .filter((p) => p && typeof p === 'object' && (p.id || p.name))
+    .map((p) => ({
+      id: String(p.id || p.name),
+      name: String(p.name || p.id),
+      api: String(p.api || p.type || ''),
+      model: String(p.model || ''),
+      raw: p,
+    }));
+}
+
+export function getSTConnectionService() {
+  const ctx = getSTContext();
+  const hw = getHostWindow();
+  return (
+    ctx?.ConnectionManagerRequestService ||
+    hw?.ConnectionManagerRequestService ||
+    hw?.SillyTavern?.ConnectionManagerRequestService ||
+    window?.ConnectionManagerRequestService ||
+    null
+  );
+}
 
 export function getHostWindow() {
   try {
+    // Workshop scripts may expose a helper in their own frame while the chat and
+    // its document live on the parent. The standalone preview has its own context.
+    if (window.parent !== window && window.parent?.SillyTavern) return window.parent;
     if (window.SillyTavern || window.Mvu || window.TavernHelper) return window;
     if (window.parent && (window.parent.SillyTavern || window.parent.Mvu || window.parent.TavernHelper)) {
       return window.parent;
@@ -57,13 +110,24 @@ export function readJson(key, fallback) {
 export function writeJson(key, val) {
   try {
     getStorage().setItem(key, JSON.stringify(val));
-  } catch {}
+    return true;
+  } catch { return false; }
 }
 
 export function loadSettings() {
   // 老存档保留原样，读取时忽略已停用的配色选择。
   const { theme: _retiredTheme, ...settings } = readJson(SETTINGS_KEY, {}) || {};
-  return { ...DEFAULT_SETTINGS, ...settings };
+  const merged = { ...DEFAULT_SETTINGS, ...settings };
+  merged.aiMode = merged.aiMode === 'standalone' ? 'standalone' : 'inline';
+  merged.apiSource = merged.apiSource === 'st_profile' ? 'st_profile' : 'direct';
+  merged.savedPresets = Array.isArray(merged.savedPresets) ? merged.savedPresets : [];
+  merged.apiStream = merged.apiStream !== false;
+  merged.activeEndpointId = String(merged.activeEndpointId || '');
+  merged.savedApiEndpoints = Array.isArray(merged.savedApiEndpoints) ? merged.savedApiEndpoints : [];
+  merged.cachedModels = Array.isArray(merged.cachedModels) ? merged.cachedModels : [];
+  merged.apiTimeoutMs = Math.max(5000, Math.min(180000, Number(merged.apiTimeoutMs) || 45000));
+  merged.apiTemperature = Math.max(0, Math.min(2, Number.isFinite(Number(merged.apiTemperature)) ? Number(merged.apiTemperature) : 0.7));
+  return merged;
 }
 
 export function saveSettings(patch) {
@@ -122,7 +186,7 @@ export function getLatestFloorCursor() {
   }
   const hw = getHostWindow();
   try {
-    const fn = hw.getLastMessageId || hw.TavernHelper?.getLastMessageId;
+    const fn = hw.getLastMessageId || hw.TavernHelper?.getLastMessageId || window.getLastMessageId || window.TavernHelper?.getLastMessageId;
     if (typeof fn === 'function') {
       const id = Number(fn());
       if (Number.isFinite(id) && id >= 0) {
@@ -145,11 +209,11 @@ function isValidStatContainer(vars) {
 }
 
 function hasPopulatedHero(vars) {
-  return Boolean(isValidStatContainer(vars) && vars.stat_data.主角 && typeof vars.stat_data.主角 === 'object');
+  return Boolean(isValidStatContainer(vars) && vars.stat_data.主角 && typeof vars.stat_data.主角 === 'object' && Object.keys(vars.stat_data.主角).length);
 }
 
 /**
- * 读取最新有效楼层 MVU 数据（魔眼同款防空白回溯：当新消息刚发出或流式生成尚未产出 stat_data.主角 时，
+ * 读取最新有效楼层 MVU 数据（防空白回溯：当新消息刚发出或流式生成尚未产出 stat_data.主角 时，
  * 自动逆序回溯最近一层有效快照，杜绝中途面板闪烁空白或灵石归零）
  */
 export function readLatestMvuData() {
@@ -158,8 +222,8 @@ export function readLatestMvuData() {
 
   // 1. 优先 Mvu.getMvuData 最新消息（须校验含有效主角快照）
   try {
-    if (hw.Mvu && typeof hw.Mvu.getMvuData === 'function') {
-      const data = hw.Mvu.getMvuData({ type: 'message', message_id: 'latest' });
+    if (typeof (hw.Mvu ?? window.Mvu)?.getMvuData === 'function') {
+      const data = (hw.Mvu ?? window.Mvu).getMvuData({ type: 'message', message_id: 'latest' });
       if (hasPopulatedHero(data)) return data;
     }
   } catch {}
@@ -168,9 +232,9 @@ export function readLatestMvuData() {
   try {
     if (Array.isArray(ctx?.chat)) {
       for (let i = ctx.chat.length - 1; i >= 0; i--) {
-        if (hw.Mvu && typeof hw.Mvu.getMvuData === 'function') {
+        if (typeof (hw.Mvu ?? window.Mvu)?.getMvuData === 'function') {
           try {
-            const d = hw.Mvu.getMvuData({ type: 'message', message_id: i });
+            const d = (hw.Mvu ?? window.Mvu).getMvuData({ type: 'message', message_id: i });
             if (hasPopulatedHero(d)) return d;
           } catch {}
         }
@@ -191,7 +255,7 @@ export function readLatestMvuData() {
 
   // 3. TavernHelper.getVariables 兜底（message -> chat）
   try {
-    const th = hw.TavernHelper || hw;
+    const th = hw.TavernHelper || window.TavernHelper || hw;
     if (typeof th.getVariables === 'function') {
       const msgVars = th.getVariables({ type: 'message', message_id: 'latest' });
       if (isValidStatContainer(msgVars)) return msgVars;
@@ -202,8 +266,8 @@ export function readLatestMvuData() {
 
   // 4. Mvu chat 级兜底
   try {
-    if (hw.Mvu && typeof hw.Mvu.getMvuData === 'function') {
-      const chatData = hw.Mvu.getMvuData({ type: 'chat' });
+    if (typeof (hw.Mvu ?? window.Mvu)?.getMvuData === 'function') {
+      const chatData = (hw.Mvu ?? window.Mvu).getMvuData({ type: 'chat' });
       if (isValidStatContainer(chatData)) return chatData;
     }
   } catch {}
@@ -215,62 +279,60 @@ export function readLatestMvuData() {
   return null;
 }
 
-/**
- * 写入/补齐当前最新 AI 楼层 MVU 数据（仅用于回合收尾核账防漏兜底）
- */
+// 逆序回溯只供面板读取。写回必须命中当前分支，不允许用上一楼数据填充空白流式楼。
+export function readCurrentMvuData() {
+  const hw = getHostWindow();
+  const latest = { type: 'message', message_id: 'latest' };
+  try {
+    const m = (hw.Mvu ?? window.Mvu)?.getMvuData?.(latest);
+    if (hasPopulatedHero(m)) return m;
+  } catch {}
+  const last = getSTContext()?.chat?.at(-1);
+  const direct = last?.variables?.[last?.swipe_id ?? 0];
+  if (hasPopulatedHero(direct)) return direct;
+  try {
+    const m = (hw.TavernHelper || window.TavernHelper || hw).getVariables?.(latest);
+    if (hasPopulatedHero(m)) return m;
+  } catch {}
+  return hasPopulatedHero(hw.__DY_MANOR_MOCK_MVU__) ? hw.__DY_MANOR_MOCK_MVU__ : null;
+}
+
+// 只生成一次完整副本；如果宿主已有写入接口却写入失败，保留预存供重试，避免多路重复扣账。
 export async function mutateMvuData(mutator) {
   const hw = getHostWindow();
-  // 1. 优先 Mvu.replaceMvuData
+  const ctx = getSTContext();
+  const th = hw.TavernHelper || window.TavernHelper || hw;
+  const cursor = getLatestFloorCursor();
+  const key = getStateStorageKey();
+  const latest = { type: 'message', message_id: 'latest' };
+  const current = readCurrentMvuData();
+  if (!current) return { ok: false, reason: '当前楼层变量尚未就绪' };
   try {
-    if (hw.Mvu && typeof hw.Mvu.getMvuData === 'function' && typeof hw.Mvu.replaceMvuData === 'function') {
-      const current = hw.Mvu.getMvuData({ type: 'message', message_id: 'latest' });
-      if (current && current.stat_data) {
-        const cloned = structuredClone(current);
-        const res = await mutator(cloned.stat_data, cloned);
-        if (res === false) return { ok: false };
-        await hw.Mvu.replaceMvuData(cloned, { type: 'message', message_id: 'latest' });
-        return { ok: true, data: cloned };
-      }
-    }
-  } catch (err) {
-    console.warn('[玄天仙庄] Mvu.replaceMvuData 失败，尝试兜底方案:', err);
-  }
-  // 2. TavernHelper.insertOrAssignVariables 兜底
-  try {
-    const th = hw.TavernHelper || hw;
-    const current = readLatestMvuData();
-    if (current && current.stat_data && typeof th.insertOrAssignVariables === 'function') {
-      const cloned = structuredClone(current);
-      const res = await mutator(cloned.stat_data, cloned);
-      if (res === false) return { ok: false };
-      await th.insertOrAssignVariables({ stat_data: cloned.stat_data }, { type: 'message', message_id: 'latest' });
-      return { ok: true, data: cloned };
-    }
-  } catch {}
-  // 3. 直接同步 ctx.chat 最新消息变量兜底
-  try {
-    const ctx = getSTContext();
-    if (Array.isArray(ctx?.chat) && ctx.chat.length > 0) {
-      const last = ctx.chat[ctx.chat.length - 1];
-      const swipeId = last?.swipe_id ?? 0;
-      const vars = last?.variables?.[swipeId] || last?.variables?.[0];
-      if (vars && vars.stat_data) {
-        const cloned = structuredClone(vars);
-        const res = await mutator(cloned.stat_data, cloned);
-        if (res === false) return { ok: false };
-        last.variables[swipeId] = cloned;
-        if (typeof ctx.saveChat === 'function') await ctx.saveChat();
-        return { ok: true, data: cloned };
-      }
-    }
-  } catch {}
-  // 4. 本地预览 / 单元测试 mock 兜底
-  if (hw.__DY_MANOR_MOCK_MVU__?.stat_data) {
-    const res = await mutator(hw.__DY_MANOR_MOCK_MVU__.stat_data, hw.__DY_MANOR_MOCK_MVU__);
+    const cloned = structuredClone(current);
+    const res = await mutator(cloned.stat_data, cloned);
     if (res === false) return { ok: false };
-    return { ok: true, data: hw.__DY_MANOR_MOCK_MVU__ };
+    if (key !== getStateStorageKey() || cursor.key !== getLatestFloorCursor().key) {
+      return { ok: false, reason: '楼层已变更，未提交旧账' };
+    }
+    if (typeof (hw.Mvu ?? window.Mvu)?.replaceMvuData === 'function') {
+      if (await (hw.Mvu ?? window.Mvu).replaceMvuData(cloned, latest) === false) throw new Error('宿主拒绝写入');
+    } else if (typeof th.replaceVariables === 'function') {
+      await th.replaceVariables(cloned, latest);
+    } else if (ctx?.chat?.at(-1)?.variables?.[cursor.swipeId]) {
+      const last = ctx.chat.at(-1);
+      const previous = last.variables[cursor.swipeId];
+      last.variables[cursor.swipeId] = cloned;
+      try { await ctx.saveChat?.(); }
+      catch (e) { last.variables[cursor.swipeId] = previous; throw e; }
+    } else if (typeof th.insertOrAssignVariables === 'function') {
+      await th.insertOrAssignVariables({ stat_data: cloned.stat_data }, latest);
+    } else if (hw.__DY_MANOR_MOCK_MVU__?.stat_data) {
+      Object.assign(hw.__DY_MANOR_MOCK_MVU__.stat_data, cloned.stat_data);
+    } else return { ok: false, reason: '宿主暂不支持写入当前楼层' };
+    return { ok: true, data: cloned };
+  } catch (err) {
+    return { ok: false, reason: '本轮未交割，已保留玉简。' + String(err?.message || err) };
   }
-  return { ok: false, reason: '未检测到 MVU 变量系统（请确认在《道渊》对话中运行）' };
 }
 
 export function isDaoyuanCardActive() {
@@ -285,18 +347,16 @@ export function isDaoyuanCardActive() {
 }
 
 export function checkFarmingFortune(statData) {
-  const fortunes = statData?.主角?.气运;
-  if (!fortunes || typeof fortunes !== 'object') {
-    return { hasFortune: false, suppressed: false, suppressedText: '' };
+  const choices = [];
+  for (const [key, info] of Object.entries(statData?.主角?.气运 || {})) {
+    const name = key.trim().replace(/[·・\s]/gu, '');
+    if (name !== '真种田流' && name !== '种田流') continue;
+    const sup = String(info?.压制状态 ?? '').trim();
+    const suppressed = !/^(?:正常|无|未压制|未受压制|未被压制|未遭压制|无压制|已解除|未压制状态|false|0)?$/i.test(sup);
+    choices.push({ hasFortune: true, key, info, golden: name === '真种田流', suppressed, suppressedText: sup });
   }
-  for (const [key, val] of Object.entries(fortunes)) {
-    if (key.includes('真·种田流') || key.includes('真种田流') || key === '种田流') {
-      const sup = String(val?.压制状态 || '');
-      const suppressed = Boolean(sup && sup !== '正常' && sup !== '无' && sup !== '未压制');
-      return { hasFortune: true, key, info: val, suppressed, suppressedText: sup };
-    }
-  }
-  return { hasFortune: false, suppressed: false, suppressedText: '' };
+  choices.sort((a,b) => Number(a.suppressed)-Number(b.suppressed) || Number(b.golden)-Number(a.golden));
+  return choices[0] || { hasFortune: false, golden: false, suppressed: false, suppressedText: '' };
 }
 
 export function hasMysticEyeInstalled() {
@@ -322,7 +382,7 @@ export async function triggerQuickTurnAdvance(actionSummary = '') {
 
   // 1. 优先使用 TavernHelper.triggerSlash（完全不触碰 #send_textarea 原有草稿）
   try {
-    const th = hw.TavernHelper || hw;
+    const th = hw.TavernHelper || window.TavernHelper || hw;
     if (typeof th.triggerSlash === 'function') {
       await th.triggerSlash(`/send ${msg} | /trigger`);
       return true;
@@ -377,8 +437,11 @@ export function showToast(message, type = 'info') {
  */
 export function subscribeHostEvents(handlers = {}) {
   const {
+    onChatChanged,
     onBeforeGenerate,
+    onMvuStarted,
     onMvuUpdated,
+    onMvuEndedOrFailed,
     onMessageRendered,
     onFloorOrStateChanged,
   } = typeof handlers === 'function'
@@ -422,6 +485,10 @@ export function subscribeHostEvents(handlers = {}) {
         et.MESSAGE_SWIPED,
         et.MESSAGE_DELETED,
       ].filter(Boolean);
+      if (et.CHAT_CHANGED && onChatChanged) {
+        es.on(et.CHAT_CHANGED,onChatChanged);
+        stops.push(()=>es.removeListener?.(et.CHAT_CHANGED,onChatChanged));
+      }
       const hChanged = (payload) => {
         try { onFloorOrStateChanged?.(payload); } catch {}
       };
@@ -432,22 +499,33 @@ export function subscribeHostEvents(handlers = {}) {
     }
   } catch {}
 
-  // 2. TavernHelper / Mvu 事件监听（捕获 MVU 变量解析完成）
+  // 2. TavernHelper / Mvu 事件监听（捕获 MVU 异步开始、完成与失败）
   try {
-    const evOn = hw.eventOn || hw.TavernHelper?.eventOn;
+    const evOn = hw.eventOn || hw.TavernHelper?.eventOn || window.eventOn || window.TavernHelper?.eventOn;
     if (typeof evOn === 'function') {
-      const mvuEventNames = new Set(['mvu_variable_update_ended']);
-      const mvuConst = hw.Mvu?.events?.VARIABLE_UPDATE_ENDED;
-      if (typeof mvuConst === 'string' && mvuConst) mvuEventNames.add(mvuConst);
-
-      const hMvu = () => {
-        try { onMvuUpdated?.(); } catch {}
+      const mvuEvents = (hw.Mvu ?? window.Mvu)?.events || {};
+      const bindSet = (names, fn) => {
+        if (typeof fn !== 'function') return;
+        const handler = () => {
+          try { fn(); } catch {}
+        };
+        for (const evName of names) {
+          if (typeof evName !== 'string' || !evName) continue;
+          const sub = evOn(evName, handler);
+          if (sub && typeof sub.stop === 'function') stops.push(() => sub.stop());
+          else if (typeof sub === 'function') stops.push(sub);
+        }
       };
-      for (const evName of mvuEventNames) {
-        const sub = evOn(evName, hMvu);
-        if (sub && typeof sub.stop === 'function') stops.push(() => sub.stop());
-        else if (typeof sub === 'function') stops.push(sub);
-      }
+
+      const startNames = new Set(['mvu_variable_update_started', mvuEvents.VARIABLE_UPDATE_STARTED].filter(Boolean));
+      const endNames = new Set(['mvu_variable_update_ended', mvuEvents.VARIABLE_UPDATE_ENDED].filter(Boolean));
+      const failNames = new Set(
+        ['mvu_variable_update_failed', 'mvu_variable_update_error', mvuEvents.VARIABLE_UPDATE_FAILED].filter(Boolean),
+      );
+
+      bindSet(startNames, onMvuStarted);
+      bindSet(endNames, onMvuUpdated);
+      bindSet(failNames, onMvuEndedOrFailed);
     }
   } catch {}
 

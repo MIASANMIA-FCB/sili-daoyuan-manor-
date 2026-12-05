@@ -9,7 +9,32 @@
 #dy-manor-ext-settings-root label{display:flex;gap:8px;align-items:flex-start;min-height:40px;padding:6px 0;cursor:pointer}
 #dy-manor-ext-settings-root label input{flex:0 0 auto;margin:5px 0 0;accent-color:#93cabb}
 #dy-manor-ext-settings-root label small{display:block;color:#b1c3bf}
-#dy-manor-ext-settings-root .dy-ms-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,125px),1fr));gap:6px}
+#dy-manor-ext-settings-root .dy-ms-standalone{margin-top:6px;padding:12px;border:1px solid #496660;border-radius:6px;background:rgba(10,27,30,.65);display:grid;gap:10px}
+#dy-manor-ext-settings-root .dy-ms-standalone[hidden],#dy-manor-ext-settings-root .dy-ms-panel[hidden]{display:none}
+#dy-manor-ext-settings-root .dy-ms-source-tabs{display:flex;flex-wrap:wrap;gap:12px;border-bottom:1px solid #3c5752;padding-bottom:6px}
+#dy-manor-ext-settings-root .dy-ms-source-tabs label{min-height:32px;padding:2px 0}
+#dy-manor-ext-settings-root .dy-ms-panel{display:grid;gap:8px}
+#dy-manor-ext-settings-root .dy-ms-field{display:grid;gap:4px}
+#dy-manor-ext-settings-root .dy-ms-fld-lbl{display:block;min-height:0;padding:0;font-size:12px;color:#d6c096;cursor:default}
+#dy-manor-ext-settings-root .dy-ms-input,#dy-manor-ext-settings-root .dy-ms-textarea{width:100%;box-sizing:border-box;padding:7px 9px;border:1px solid #4e6962;border-radius:5px;background:#0d2124;color:#f3ebdd;font:13px/1.45 system-ui,sans-serif}
+#dy-manor-ext-settings-root .dy-ms-textarea{resize:vertical;min-height:56px}
+#dy-manor-ext-settings-root .dy-ms-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+#dy-manor-ext-settings-root .dy-ms-row .dy-ms-input{flex:1 1 160px;min-width:0}
+#dy-manor-ext-settings-root .dy-ms-btn-group .dy-ms-btn{flex:1 1 auto}
+#dy-manor-ext-settings-root #dy-manor-model-select[hidden]{display:none}
+#dy-manor-ext-settings-root .dy-ms-grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#dy-manor-ext-settings-root .dy-ms-btn{min-height:34px;padding:4px 11px;border:1px solid #5c7369;border-radius:5px;background:#203b3c;color:#eceadd;font:13px/1.3 system-ui,sans-serif;cursor:pointer;white-space:nowrap}
+#dy-manor-ext-settings-root .dy-ms-btn:disabled{opacity:.48;cursor:not-allowed}
+#dy-manor-ext-settings-root .dy-ms-btn-gold{background:#d7ba82;color:#231d12;border-color:#e4c995;font-weight:600}
+#dy-manor-ext-settings-root .dy-ms-btn-warn{border-color:#9e5f58;color:#f2c3bc;background:#3a2020}
+#dy-manor-ext-settings-root .dy-ms-adv{border:1px solid #445e58;border-radius:5px;background:rgba(13,33,36,.72);padding:6px 10px}
+#dy-manor-ext-settings-root .dy-ms-adv summary{cursor:pointer;color:#e0c594;font-size:13px;padding:4px 0;user-select:none}
+#dy-manor-ext-settings-root .dy-ms-adv-body{display:grid;gap:8px;padding-top:8px;border-top:1px solid #39504b;margin-top:6px}
+#dy-manor-ext-settings-root .dy-ms-hint{font-size:12px;color:#a8beb8}
+#dy-manor-ext-settings-root .dy-ms-status{padding:7px 10px;border-radius:5px;border:1px solid #44605a;background:#122b2e;color:#c7dcd5;font-size:12px;word-break:break-word}
+#dy-manor-ext-settings-root .dy-ms-status.is-ok{border-color:#5a9d88;color:#a9ecd6;background:rgba(24,69,58,.55)}
+#dy-manor-ext-settings-root .dy-ms-status.is-err{border-color:#b86058;color:#ffcbc4;background:rgba(82,28,25,.6)}
+#dy-manor-ext-settings-root .dy-ms-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,125px),1fr));gap:6px;margin-top:6px}
 #dy-manor-ext-settings-root .dy-ms-actions button{width:100%;min-height:42px;border:1px solid #5c7369;border-radius:5px;background:#203b3c;color:#eceadd;font:inherit;cursor:pointer}
 #dy-manor-ext-settings-root #dy-manor-open-btn{color:#251f13;background:#dfc38b}
-#dy-manor-ext-settings-root button:focus-visible,#dy-manor-ext-settings-root input:focus-visible{outline:2px solid #c4ecdf;outline-offset:2px}
+#dy-manor-ext-settings-root button:focus-visible,#dy-manor-ext-settings-root input:focus-visible,#dy-manor-ext-settings-root select:focus-visible,#dy-manor-ext-settings-root textarea:focus-visible{outline:2px solid #c4ecdf;outline-offset:2px}

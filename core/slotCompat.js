@@ -6,6 +6,25 @@
  */
 
 import { parseItemTag } from './itemTagParser.js';
+import { parseManorRole } from './marketEngine.js';
+import { readItemLoreSnippet } from './companionLoreReader.js';
+import { HALL_FACILITY_SLOTS } from './manorData.js';
+
+const HALL_SHORT_NAMES = {
+  field: '灵药园',
+  alchemy: '炼丹房',
+  forge: '炼器房',
+  pets: '灵宠房',
+};
+
+const LORE_SLOT_RULES = {
+  'alchemy:cauldron': /(?:可用于炼丹|炼丹[、,，与和及]?炼器|炼丹成功率|丹炉|药鼎|丹鼎)/,
+  'forge:flame': /(?:可用于[^。；]*炼器|炼丹[、,，与和及]?炼器|炼器成功率|熔炉|锻炉|炼器炉)/,
+  'alchemy:fire': /(?:异火|天地灵火|丹火|地肺灵火)/,
+  'field:soil': /(?:息壤|神壤|五色灵土|灵壤)/,
+  'field:water': /(?:灵泉|仙泉|三光神水|催熟灵草|催熟灵药|甘露)/,
+  'pets:nest': /(?:独立空间[^。；]*(?:灵兽|妖兽|灵宠|育虫)|育兽|兽巢)/,
+};
 
 // 全局硬拒：通货、令牌信物、典籍功法、成丹、兵器、防具、储物类
 const GLOBAL_REJECT_RE =
@@ -106,16 +125,29 @@ export const SLOT_RULES = {
 
 /**
  * 判断某物品是否可装入指定设施槽位
- * 双轨判定：
- * 1. 优先采信正文 AI 打的微标签（【设施:丹炉】等精准匹配槽位，【灵植:...】直接拒收）；
- * 2. 旧存档无标签物品回退至严格名称与类型规则。
+ * 四轨判定（v1.9.1 一器多槽 + 0-Token 世界书直读）：
+ * 1. 优先采信仙庄私有缓存 `state.marketAppraisals` 的 `manorRole`（支持单槽与多槽 facility:丹炉,熔炉，none/herb/gongfa 直接拒收）；
+ * 2. 兼容老存档原卡描述中的旧微标签（【设施:丹炉】等，只读不写入）；
+ * 3. 0-Token 世界书《物品/法宝/功法》全文功能设定直读（通用识别多槽异宝与催熟灵液器物，严禁放行纯攻伐兵器令牌）；
+ * 4. 未审定物品回退至严格名称与类型规则（绝不扫描 MVU 描述文本）。
  */
-export function isItemCompatibleWithSlot(hallId, slotId, name, typeText = '', desc = '') {
+export function isItemCompatibleWithSlot(hallId, slotId, name, typeText = '', desc = '', manorRole = null) {
   const n = String(name || '').trim();
   const t = String(typeText || '').trim();
   if (!n) return false;
 
   const targetKey = `${hallId}:${slotId}`;
+  if (manorRole !== null && manorRole !== undefined) {
+    const parsedRole = typeof manorRole === 'string' ? parseManorRole(manorRole) : manorRole;
+    if (parsedRole && parsedRole.kind) {
+      if (parsedRole.kind !== 'facility') return false;
+      if (Array.isArray(parsedRole.slotKeys) && parsedRole.slotKeys.length) {
+        return parsedRole.slotKeys.includes(targetKey);
+      }
+      return parsedRole.slotKey === targetKey;
+    }
+  }
+
   const tag = parseItemTag(desc);
   if (tag) {
     if (tag.kind === 'facility') return tag.slotKey === targetKey;
@@ -123,10 +155,44 @@ export function isItemCompatibleWithSlot(hallId, slotId, name, typeText = '', de
   }
 
   if (GLOBAL_REJECT_RE.test(n)) return false;
+
+  // 0-Token 世界书全文设定直读（不受外观长段落截断影响）
+  const loreRule = LORE_SLOT_RULES[targetKey];
+  if (loreRule) {
+    const lore = readItemLoreSnippet(n, 0);
+    if (lore && loreRule.test(lore)) {
+      if (targetKey === 'alchemy:fire' && /(?:炉|鼎)/.test(n)) {
+        // 丹炉/巨鼎本体不误入纯火源槽
+      } else {
+        return true;
+      }
+    }
+  }
+
   const rule = SLOT_RULES[targetKey];
   if (!rule) return false;
   if (rule.reject && rule.reject.test(n)) return false;
   if (rule.name.test(n)) return true;
   if (t && rule.type && rule.type.test(t)) return true;
   return false;
+}
+
+/**
+ * 列出某物品在全部四殿 20 槽中所有兼适的设施槽位（供更换弹窗展示多槽兼适标签）
+ */
+export function collectCompatibleSlotsForItem(name, typeText = '', desc = '', manorRole = null) {
+  const hits = [];
+  for (const [hId, slots] of Object.entries(HALL_FACILITY_SLOTS)) {
+    for (const s of slots) {
+      if (isItemCompatibleWithSlot(hId, s.id, name, typeText, desc, manorRole)) {
+        hits.push({
+          hallId: hId,
+          slotId: s.id,
+          key: `${hId}:${s.id}`,
+          label: `${HALL_SHORT_NAMES[hId] || hId}·${s.slotName}`,
+        });
+      }
+    }
+  }
+  return hits;
 }

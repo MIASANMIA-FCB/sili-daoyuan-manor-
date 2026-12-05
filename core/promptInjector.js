@@ -1,23 +1,22 @@
 /**
- * 正文 AI 暗标规则与预存事务瞬态动态注入器 (v1.3.0)
- * 仅在检测到《道渊》角色卡 + 主角拥有「真·种田流」气运时通过 SillyTavern 原生 setExtensionPrompt 注入：
- * 1. depth:2 常驻轻量物品与百艺功法微标签规则（~180字）
- * 2. depth:1 瞬态「本轮预存事务与 MVU 同步单」（平时为空 0 Token，仅当有预存操作或加成差值时自动挂载，结算完立即清空）
+ * 双通道灵机注入器 (v1.9.0)
+ * - 1A 无痕升级：彻底退役 depth:2 往原卡描述硬塞【灵植/设施/功法:...】的微标签指令，统一由私有缓存 state.marketAppraisals.manorRole 接管；
+ * - inline（随正文输出，默认）：depth:1 注入本轮预存同步单、伴修终审 <ManorProfile> + 坊市鉴宝 <ManorMarket>、四殿暗笺 <ManorWhisper>、洞天奇遇 <ManorEvent>；
+ * - standalone（独立 API 解析）：平时对正文主模型 100% 零字符、0 Token 注入；仅当玩家主动预存操作或存在丹器加成差量时，挂载极简纯叙事同步单（不含任何 XML 标签格式要求）。
  */
 
 import { getHostWindow, getSTContext, isDaoyuanCardActive, loadSettings, readLatestMvuData } from './stHostAdapter.js';
 import { buildTurnSyncPrompt, projectManorContext } from './pendingSyncEngine.js';
-import { buildSilentLegacyTagPrompt, collectPendingLegacyAuditBatch } from './legacyTagAuditor.js';
+import { buildWhisperPrompt } from './companionWhisper.js';
+import { collectPendingProfileAuditBatch, buildProfileAuditPrompt } from './companionLoreReader.js';
+import { collectPendingMarketAuditBatch, buildMarketAuditPrompt } from './marketEngine.js';
+import { planEventCommission, buildEventCommissionPrompt } from './manorEventEngine.js';
 
-const PROMPT_TAGGING_KEY = 'daoyuan_manor_item_tagging_v1';
-const PROMPT_PENDING_KEY = 'daoyuan_manor_pending_sync_v1';
-const PROMPT_LEGACY_AUDIT_KEY = 'daoyuan_manor_legacy_audit_v1';
-
-const ITEM_TAGGING_INSTRUCTION = `[玄天仙庄物品与百艺功法暗标规则]
-当你在 MVU 变量中向「主角.储物袋」「主角.器物」或「主角.功法」新增条目时，请仅对确属下列用途的条目在「描述」末尾附带唯一一个对应标签（普通兵器、防具、令牌、灵石、成丹、矿石，以及普通战斗/身法/防御功法严禁加标签）：
-1. 可栽种培育的植物/种子/灵根茎果，依外观选一：【灵植:仙莲】（花莲兰葩）、【灵植:灵参】（参类根茎）、【灵植:灵芝】（芝茸菌菇）、【灵植:灵果】（果实种子）、【灵植:寒霜】（冰霜寒月草）、【灵植:赤炎】（炎火纯阳草）、【灵植:灵茶】（灵茶古木枝藤）、【灵植:灵草】（通用灵草）。
-2. 可装入仙庄殿堂作为设施的器物，依用途选一：【设施:灵壤/灵泉/聚灵阵/农具/护园阵/丹炉/丹火/提纯器/锁香器/药柜/锻台/熔炉/锻锤/淬炼池/温养阵/兽巢/兽泉/御兽器/育兽阵/食盆】。
-3. 专精修仙百艺的特殊功法（仅限明确用于种田、炼丹、炼器、御兽或洞天温养的法门），依用途选一：【功法:灵植】、【功法:炼丹】、【功法:炼器】、【功法:御兽】、【功法:洞天】。`;
+export const PROMPT_TAGGING_KEY = 'daoyuan_manor_item_tagging_v1';
+export const PROMPT_PENDING_KEY = 'daoyuan_manor_pending_sync_v1';
+export const PROMPT_LEGACY_AUDIT_KEY = 'daoyuan_manor_legacy_audit_v1';
+export const PROMPT_WHISPER_KEY = 'daoyuan_manor_whisper_v1';
+export const PROMPT_EVENT_KEY = 'daoyuan_manor_event_v1';
 
 function writeExtensionPrompt(key, content, depth = 2) {
   const hw = getHostWindow();
@@ -40,27 +39,56 @@ export function syncItemTaggingPrompt() {
   const settings = loadSettings();
   const projected = projectManorContext(null, rawStat);
   const cardOk = !settings.onlyDaoyuan || isDaoyuanCardActive();
-  // 先天拥有「真·种田流」气运，或后天已开辟/已预存开辟随身洞府时才打通后台注入；未开辟纯战斗档 0 Token 静默
   const shouldInject = cardOk && Boolean(projected.accessMode?.isOpened);
 
-  writeExtensionPrompt(PROMPT_TAGGING_KEY, shouldInject ? ITEM_TAGGING_INSTRUCTION : '', 2);
+  // 1A 铁律：两种模式均彻底清空 depth:2 原卡描述微标签注入，实现零原卡字段污染
+  writeExtensionPrompt(PROMPT_TAGGING_KEY, '', 2);
 
   if (!shouldInject) {
+    writeExtensionPrompt(PROMPT_WHISPER_KEY, '', 1);
     writeExtensionPrompt(PROMPT_PENDING_KEY, '', 1);
     writeExtensionPrompt(PROMPT_LEGACY_AUDIT_KEY, '', 1);
+    writeExtensionPrompt(PROMPT_EVENT_KEY, '', 1);
     return;
   }
-  const pendingPrompt = buildTurnSyncPrompt(projected);
+
+  const isStandalone = settings.aiMode === 'standalone';
+  const pendingPrompt = buildTurnSyncPrompt(projected, { standalone: isStandalone });
   writeExtensionPrompt(PROMPT_PENDING_KEY, pendingPrompt, 1);
 
-  // 1A 彻底隐形：后台静默检测旧档未标存量物并按每轮最多 12 件注入 depth:1（绝不触碰输入框/UI横幅/正文）
-  const { batch } = collectPendingLegacyAuditBatch(rawStat, projected.committedState?.legacyTagAudit || {});
-  const silentAuditPrompt = buildSilentLegacyTagPrompt(batch);
-  writeExtensionPrompt(PROMPT_LEGACY_AUDIT_KEY, silentAuditPrompt, 1);
+  if (isStandalone) {
+    // 独立 API 解析模式：所有后台鉴定、伴修暗笺与奇遇约稿全部清零，平时对主模型 0 字符 0 Token 注入
+    writeExtensionPrompt(PROMPT_LEGACY_AUDIT_KEY, '', 1);
+    writeExtensionPrompt(PROMPT_WHISPER_KEY, '', 1);
+    writeExtensionPrompt(PROMPT_EVENT_KEY, '', 1);
+    return;
+  }
+
+  // inline 随正文输出模式：合并 <ManorProfile> 与 <ManorMarket> 至 audit 槽位
+  const profileBatch = collectPendingProfileAuditBatch(projected.state, rawStat);
+  const profileAudit = profileBatch.length ? buildProfileAuditPrompt(projected.state, rawStat, profileBatch) : '';
+  const marketBatch = collectPendingMarketAuditBatch(projected.state, rawStat);
+  const marketAudit = marketBatch.length ? buildMarketAuditPrompt(projected.state, rawStat, marketBatch) : '';
+  writeExtensionPrompt(PROMPT_LEGACY_AUDIT_KEY, [profileAudit, marketAudit].filter(Boolean).join('\n'), 1);
+
+  writeExtensionPrompt(PROMPT_WHISPER_KEY, buildWhisperPrompt(projected.state, projected.stat, projected.pendingOps), 1);
+
+  const eventCommission = planEventCommission(projected.state, rawStat, {
+    opened: true,
+    ordinary: projected.accessMode?.isOrdinary,
+    ops: projected.pendingOps,
+  });
+  writeExtensionPrompt(
+    PROMPT_EVENT_KEY,
+    eventCommission ? buildEventCommissionPrompt(projected.state, rawStat, eventCommission) : '',
+    1,
+  );
 }
 
 export function clearItemTaggingPrompt() {
+  writeExtensionPrompt(PROMPT_WHISPER_KEY, '', 1);
   writeExtensionPrompt(PROMPT_TAGGING_KEY, '', 2);
   writeExtensionPrompt(PROMPT_PENDING_KEY, '', 1);
   writeExtensionPrompt(PROMPT_LEGACY_AUDIT_KEY, '', 1);
+  writeExtensionPrompt(PROMPT_EVENT_KEY, '', 1);
 }

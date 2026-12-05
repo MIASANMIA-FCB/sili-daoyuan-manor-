@@ -1,10 +1,11 @@
-// 玄天仙庄 v1.6.0 · 五殿工作台。视图从预存投影读取，所有写入由 HUD 统一分发。
+// 玄天仙庄 v1.7.1 · 五殿工作台。视图从预存投影读取，所有写入由 HUD 统一分发。
 import {
   BREAKTHROUGH_RECIPES,
   GIFT_TEMPLATES,
   HALL_FACILITY_SLOTS,
   PLOT_SPIRIT_LEVELS,
   PLOT_UNLOCK_COSTS,
+  describeFacilitySlotEffect,
   detectHerbTier,
   formatTierLabel,
   getHerbAccelerateCost,
@@ -12,6 +13,7 @@ import {
 import { applyManorCostMultiplier, formatStoneCost, getSlotEffectiveTier } from '../core/manorState.js';
 import { getHallRootBadges } from '../core/spiritRootEngine.js';
 import { stripItemTag } from '../core/itemTagParser.js';
+import { getCachedAppraisal } from '../core/marketEngine.js';
 import { isPlantableItem, renderHerbSvg } from './herbIcons.js';
 import { resolveEntityPortrait } from './portraitManager.js';
 import { esc, renderWorkMast, workHeading } from './facilityUpgradeView.js';
@@ -37,8 +39,7 @@ const sproutGlyph = svg(
   '<path d="M20 33V19m0 5C12 24 8 17 9 12c7 0 12 5 11 12Zm0-5C20 10 25 7 32 7c0 7-4 13-12 12ZM8 32c7-5 17-5 24 0"/>',
 );
 const hillGlyph = svg('<path d="m3 30 10-12 5 6L26 12l11 18M8 33h24"/><circle cx="11" cy="10" r="2.5"/>');
-const plotCost = (base, mult, discount) =>
-  Math.max(1, Math.round(applyManorCostMultiplier(base, mult) * (1 - (discount || 0) / 100)));
+const plotCost = applyManorCostMultiplier;
 const unlockPrice = (idx, b) =>
   plotCost(PLOT_UNLOCK_COSTS[idx] ?? 10000, b.costMultiplier, b.root.bonuses.unlockDiscountPct);
 function sources(b, hall) {
@@ -48,7 +49,7 @@ function sources(b, hall) {
   return `<div class="mw-affinity">${roots.length ? `<span>灵根 · ${esc(roots.map((r) => r.label).join('、'))}</span>` : ''}${gf ? `<span>功法 · ${esc(gf.grade.label)} ${esc(gf.name)}</span>` : ''}</div>`;
 }
 
-export function renderFieldWorkspace({ state, bonuses: b }) {
+export function renderFieldWorkspace({ state, stat, bonuses: b }) {
   const ripe = state.plots.filter(
     (p, i) => i < state.unlockedCount && p.herb && p.herb.stage >= p.herb.maxStage,
   ).length;
@@ -75,7 +76,7 @@ export function renderFieldWorkspace({ state, bonuses: b }) {
       const level = locked ? '荒壤' : `${sp.name}品`;
       return `<button type="button" class="mw-plot ${locked ? (next ? 'is-next' : 'is-locked') : ready ? 'is-ready' : h ? 'is-grown' : 'is-idle'}" data-open-plot-modal="${i}" aria-label="${esc(`${p.name}灵田，${h && !locked ? h.name + '，' : ''}${status}`)}">
       <span class="mw-plot-top"><strong>${esc(p.name)}${p.pendingNew ? ' · 新' : ''}</strong><small>${esc(level)}</small></span>
-      <span class="mw-plot-art">${locked ? hillGlyph : h ? renderHerbSvg(h.name, h.desc, ready, 46) : sproutGlyph}</span>
+      <span class="mw-plot-art">${locked ? hillGlyph : h ? renderHerbSvg(h.name, h.desc, ready, 46, state) : sproutGlyph}</span>
       <span class="mw-plot-name">${esc(locked ? (next ? '开垦灵田' : '未开垦') : h ? h.name : '播种灵植')}</span>
       ${!locked && h ? meter((h.stage / Math.max(1, h.maxStage)) * 100, ready) : ''}
       <span class="mw-plot-status">${locked ? costLabel(unlockPrice(i, b)) : esc(!h ? `生长 ×${sp.growth}` : status)}</span></button>`;
@@ -87,7 +88,8 @@ export function renderFieldWorkspace({ state, bonuses: b }) {
       ['已垦', `${state.unlockedCount}/9`],
       ['生长', `+${b.fieldGrowthPct}%`],
       ['变异', `+${b.fieldMutatePct}%`],
-    ]) +
+      ['丰产', `+${b.fieldYieldBonusPct}%`],
+    ], stat) +
       panel(
         `<div class="mw-between">${workHeading('壹', '九亩药畦', '点选田块查看灵力、作物与可用操作。')}${ripe ? formAction('data-harvest-all="1"', `一键预存采收 · ${ripe} 株`, 'gold') : ''}</div><div class="mw-plot-grid">${plots}</div>${sources(b, 'field')}`,
       ),
@@ -102,9 +104,10 @@ function dialog(kind, kicker, title, inner) {
     <div class="mw-dialog-body">${inner}</div></section>`;
 }
 
-function bagRow(name, obj, attrs, label) {
-  const tier = detectHerbTier(name, obj.描述);
-  return `<article class="mw-stock-row">${renderHerbSvg(name, obj.描述, false, 42)}<div><h4>${esc(name)}</h4><span>${formatTierLabel(tier)} · 可用 ${qtyOf(obj)} 份</span><p>${esc(stripItemTag(obj.描述 || ''))}</p></div>${formAction(attrs, label, 'gold')}</article>`;
+function bagRow(name, obj, attrs, label, state = null) {
+  const cached = state ? getCachedAppraisal(state, 'bag', name, obj) : null;
+  const tier = cached?.tier ? Math.max(1, Math.min(9, Math.round(Number(cached.tier)))) : detectHerbTier(name, obj.描述);
+  return `<article class="mw-stock-row">${renderHerbSvg(name, obj.描述, false, 42, state)}<div><h4>${esc(name)}</h4><span>${formatTierLabel(tier)} · 可用 ${qtyOf(obj)} 份</span><p>${esc(stripItemTag(obj.描述 || ''))}</p></div>${formAction(attrs, label, 'gold')}</article>`;
 }
 
 export function renderPlotActionModal({ stat, state, bonuses: b }, ui) {
@@ -138,13 +141,13 @@ export function renderPlotActionModal({ stat, state, bonuses: b }, ui) {
       'plot',
       `${p.name}药畦 · ${sp.name}品灵壤`,
       h.name,
-      `<div class="mw-callout">${renderHerbSvg(h.name, h.desc, ready, 64)}
-      <div><h4>${formatTierLabel(tier)}灵植${h.mutated ? ' · 变异极品' : ''}</h4><p>${h.plantedThisTurn ? '本轮预存播种 · ' : ''}生长 ${Number(h.stage) || 0} / ${Number(h.maxStage) || 0} 轮 · 地力 Lv.${sp.lv}/5</p>${meter((h.stage / Math.max(1, h.maxStage)) * 100, ready)}</div></div>
+      `<div class="mw-callout">${renderHerbSvg(h.name, h.desc, ready, 64, state)}
+      <div><h4>${formatTierLabel(tier)}灵植${h.mutated ? ' · 变异极品' : ''}</h4><p>${h.plantedThisTurn ? '本轮预存播种 · ' : ''}生长 ${Number(h.stage) || 0} / ${Number(h.maxStage) || 0} 轮 · 地力 Lv.${sp.lv}/5</p>${state.eventState?.dew === p.id ? '<p>紫气甘露 · 下次变异判定提高十个百分点。</p>' : ''}${meter((h.stage / Math.max(1, h.maxStage)) * 100, ready)}</div></div>
       <div class="mw-actions">${ready ? formAction(`data-harvest-plot="${i}"`, '预存采收入袋', 'gold') : formAction(`data-accel-plot="${i}"`, `预存催熟一轮 · ${formatStoneCost(plotCost(getHerbAccelerateCost(tier), b.costMultiplier, b.fieldAccelDiscountPct))}`, 'gold')}
       ${refine}${formAction(`data-uproot-plot="${i}"`, '预存铲除', 'warn')}</div>`,
     );
   }
-  const items = Object.entries(bag).filter(([k, v]) => qtyOf(v) > 0 && isPlantableItem(k, v));
+  const items = Object.entries(bag).filter(([k, v]) => qtyOf(v) > 0 && isPlantableItem(k, v, state));
   const shown = items.filter(([k]) => !ui.seedSearch || k.includes(ui.seedSearch));
   return dialog(
     'plot',
@@ -155,7 +158,7 @@ export function renderPlotActionModal({ stat, state, bonuses: b }, ui) {
     <div class="mw-stock-list">${
       shown.length
         ? shown
-            .map(([k, v]) => bagRow(k, v, `data-plant-item="${esc(k)}" data-plant-plot="${i}"`, '预存播种'))
+            .map(([k, v]) => bagRow(k, v, `data-plant-item="${esc(k)}" data-plant-plot="${i}"`, '预存播种', state))
             .join('')
         : empty(
             items.length ? '没有找到相符的灵植，请换一个名称。' : '储物袋里还没有可种植的灵草、灵果或种子。',
@@ -181,7 +184,11 @@ function craftHead(hall, ctx, skill) {
     isAlch ? ['丹纹', `+${b.alchemyQualityPct}%`] : ['每轮温养', `-${b.forgeRepairPerTurn}%`],
   ];
   if (isAlch && b.alchemyDoublePillChance > 0) facts.push(['双丹', `${b.alchemyDoublePillChance}%`]);
+  if (isAlch && b.alchemyProtectHerbChance > 0) facts.push(['护药', `${b.alchemyProtectHerbChance}%`]);
   if (!isAlch && b.forgeProtectMatChance > 0) facts.push(['护材', `${b.forgeProtectMatChance}%`]);
+  const fire = ctx.state.eventState?.fire === hall;
+  const mentor = isAlch ? b.breakdown.companion?.alchemyMentorExp : b.breakdown.companion?.forgeMentorExp;
+  if (fire) facts.unshift(['火脉 · 下炉', `${Math.min(99, rate + 8)}%`]);
   const parts = [
     ['本体', sync?.intrinsicBase || 0],
     [isAlch ? '丹房' : '器房', br.building],
@@ -190,12 +197,13 @@ function craftHead(hall, ctx, skill) {
     ['灵根', br.root],
     [isAlch ? '丹诀' : '器典', br.gongfa],
     ['先天福地', br.innate || 0],
+    ['伴修', br.companion || 0],
   ];
   return (
-    renderWorkMast(hall, ctx.state, facts) +
+    renderWorkMast(hall, ctx.state, facts, ctx.stat) +
     `<div class="mw-skill-ledger"><div class="mw-between"><strong>${esc(skill.阶级 || '未入门')}</strong>
      <span>熟练 ${Number(skill.熟练度) || 0}/100 <i>·</i> 炼制 ${Number(skill.次数) || 0} 次</span></div>
-     ${meter(skill.熟练度, true)}<p><b>成功率构成</b> ${parts.map(([n, v]) => `${n} ${Number(v) || 0}%`).join(' · ')}${d ? `<strong> · 待同步 ${d > 0 ? '+' : ''}${d}%</strong>` : ''}</p>${sources(b, hall)}</div>`
+     ${meter(skill.熟练度, true)}${mentor ? `<p data-mentor><strong>✦ 高阶指点</strong>　每次开炉熟练度 +${mentor}</p>` : ''}<p><b>成功率构成</b> ${parts.map(([n, v]) => `${n} ${Number(v) || 0}%`).join(' · ')}${d ? `<strong> · 待同步 ${d > 0 ? '+' : ''}${d}%</strong>` : ''}</p>${fire ? '<p>地肺火脉尚在。下一炉成功率临时增加八个百分点，上限 99%。</p>' : ''}${sources(b, hall)}</div>`
   );
 }
 
@@ -244,7 +252,7 @@ export function renderAlchemyWorkspace(ctx, ui) {
   const items = Object.entries(bag).filter(
     ([k, v]) =>
       qtyOf(v) > 0 &&
-      (isPlantableItem(k, v) || /(灵乳|灵髓|晶液|露|血|木屑|鳞粉|玄黄)/.test(k)) &&
+      (isPlantableItem(k, v, state) || /(灵乳|灵髓|晶液|露|血|木屑|鳞粉|玄黄)/.test(k)) &&
       !/灵石|仙石|令牌|令$|丹$|丸$/.test(k),
   );
   const picked = (Array.isArray(ui.customAlchemyMats) ? ui.customAlchemyMats : []).filter(
@@ -254,8 +262,10 @@ export function renderAlchemyWorkspace(ctx, ui) {
     .slice(0, 2)
     .map((s) => {
       const f = state.facilities?.alchemy?.[s.id] || { tier: 1 },
-        e = f.equipped;
-      return `<div><small>${esc(s.slotName)} · ${formatTierLabel(getSlotEffectiveTier(f))}</small><b>${esc(e?.name || s.defaultName)}</b><p>${esc(stripItemTag(e?.desc || s.defaultDesc))}</p></div>`;
+        e = f.equipped,
+        effTier = getSlotEffectiveTier(f),
+        effectText = e ? describeFacilitySlotEffect('alchemy', s.id, effTier).summary : s.defaultDesc;
+      return `<div><small>${esc(s.slotName)} · ${formatTierLabel(effTier)}</small><b>${esc(e?.name || s.defaultName)}</b><p>${esc(effectText)}</p></div>`;
     })
     .join('');
   return book(
@@ -337,7 +347,7 @@ export function renderPetsWorkspace({ stat, state, bonuses: b }) {
     .join('');
   return book(
     'pets',
-    renderWorkMast('pets', state, facts) +
+    renderWorkMast('pets', state, facts, stat) +
       panel(`${workHeading('壹', '驻守灵契')}
        <div class="mw-seats">${Array.from({ length: b.maxPetSlots }, (_, i) => `<div class="${b.activePets[i] ? 'is-taken' : ''}"><small>灵席 ${String(i + 1).padStart(2, '0')}</small><strong>${esc(b.activePets[i] || '空席')}</strong></div>`).join('')}</div>
        ${sources(b, 'pets')}`) +
@@ -347,13 +357,13 @@ export function renderPetsWorkspace({ stat, state, bonuses: b }) {
   );
 }
 
-export function renderPetFeedModal({ stat }, ui) {
+export function renderPetFeedModal({ stat, state }, ui) {
   const pet = ui.feedPetName;
   if (!pet) return '';
   const edibles = Object.entries(stat?.主角?.储物袋 || {}).filter(
     ([k, v]) =>
       qtyOf(v) > 0 &&
-      (isPlantableItem(k, v) || /(丹|丸|果|肉|乳|露|灵食|兽粮)/.test(k)) &&
+      (isPlantableItem(k, v, state) || /(丹|丸|果|肉|乳|露|灵食|兽粮)/.test(k)) &&
       !/灵石|仙石/.test(k),
   );
   return dialog(
@@ -361,27 +371,26 @@ export function renderPetFeedModal({ stat }, ui) {
     '灵宠房 · 饲养',
     `投喂${pet}`,
     `<p>每次预扣一份灵物。下一轮正文结算后，将提升灵宠的亲密、灵力与修为。</p>
-    <div class="mw-stock-list">${edibles.length ? edibles.map(([k, v]) => bagRow(k, v, `data-confirm-feed-pet="${esc(k)}"`, '预存投喂')).join('') : empty('储物袋里暂无可投喂的灵植、灵果或丹药。')}</div>`,
+    <div class="mw-stock-list">${edibles.length ? edibles.map(([k, v]) => bagRow(k, v, `data-confirm-feed-pet="${esc(k)}"`, '预存投喂', state)).join('') : empty('储物袋里暂无可投喂的灵植、灵果或丹药。')}</div>`,
   );
 }
 
-export function renderGiftWorkspace({ stat, state }, ui) {
-  const bag = stat?.主角?.储物袋 || {},
-    people = [
+export function giftRecipients(stat) {
+  return [
       ...Object.entries(stat?.道侣 || {}).map(([n, o]) => ({
         key: `道侣:${n}`,
         name: n,
         role: '道侣',
         stat: '亲密',
-        value: Number(o?.亲密 ?? 100),
+        value: Number(o?.亲密 ?? 0),
         entity: o,
       })),
-      ...Object.entries(stat?.人物 || stat?.NPC || {}).map(([n, o]) => ({
+      ...Object.entries(stat?.人物 || stat?.NPC || {}).filter(([n]) => !Object.hasOwn(stat?.道侣 || {}, n)).map(([n, o]) => ({
         key: `人物:${n}`,
         name: n,
-        role: o?.身份 || '人物',
+        role: o?.头衔 || o?.身份 || '人物',
         stat: '好感',
-        value: Number(o?.好感度 ?? o?.好感 ?? 0),
+        value: Number(o?.好感 ?? o?.好感度 ?? 0),
         entity: o,
       })),
       ...Object.entries(stat?.灵宠 || {}).map(([n, o]) => ({
@@ -389,13 +398,20 @@ export function renderGiftWorkspace({ stat, state }, ui) {
         name: n,
         role: '灵宠',
         stat: '亲密',
-        value: Number(o?.亲密度 ?? 50),
+        value: Number(o?.亲密度 ?? 0),
         entity: o,
       })),
     ];
-  const rec = people.find((r) => r.key === ui.giftRecKey) || people[0],
+}
+
+export function renderGiftWorkspace({ stat, state }, ui) {
+  const bag = stat?.主角?.储物袋 || {}, people = giftRecipients(stat);
+  // Keep the chosen identity stable even when the host removes or reorders contacts.
+  if (!ui.giftRecKey && people.length) ui.giftRecKey = people[0].key;
+  const rec = people.find((r) => r.key === ui.giftRecKey),
     items = Object.entries(bag).filter(([k, v]) => qtyOf(v) > 0 && !/灵石|仙石/.test(k));
-  const item = (items.find(([k]) => k === ui.giftItemKey) || items[0])?.[0] || '',
+  if (!ui.giftItemKey && items.length) ui.giftItemKey = items[0][0];
+  const item = items.find(([k]) => k === ui.giftItemKey)?.[0] || '',
     available = item ? qtyOf(bag[item]) : 1;
   const qty = Math.max(1, Math.min(available, Math.floor(Number(ui.giftQty) || 1))),
     mood = ui.giftMood || (rec && rec.value < 0 ? 'evil' : rec && rec.value >= 40 ? 'friendly' : 'neutral');
@@ -404,6 +420,7 @@ export function renderGiftWorkspace({ stat, state }, ui) {
   const draft = ui.giftDraftDirty
     ? ui.giftDraftText
     : pool[n]
+        .replace(/×\{qty\}/g, '')
         .replace(/\{target\}/g, () => rec?.name || '道友')
         .replace(/\{item\}/g, () => item || '灵物')
         .replace(/\{qty\}/g, String(qty));
@@ -421,10 +438,10 @@ export function renderGiftWorkspace({ stat, state }, ui) {
       `<div class="mw-gift-layout">` +
       panel(`${workHeading('壹', '亭中来客', '点选姓名递帖，点选画像换绘。')}
     ${peopleList ? `<div class="mw-guests">${peopleList}</div>` : empty('暂无可赠礼的道侣、人物或灵宠。')}`) +
-      panel(`${workHeading('贰', '题笺赠礼', rec ? `写给${rec.name}的拜帖` : '在此执笔题笺。')}
+      panel(`${workHeading('贰', '题笺赠礼', rec ? `写给${rec.name}的拜帖` : '请先选择收帖人。')}
       <div class="mw-gift-items"><label class="mw-input"><span>随帖礼物</span><select id="dy-gift-item-sel" ${items.length ? '' : 'disabled'}>${
         items.length
-          ? items
+          ? (item ? '' : '<option value="" selected>请重新选择礼物</option>') + items
               .map(
                 ([k, v]) =>
                   `<option value="${esc(k)}" ${k === item ? 'selected' : ''}>${esc(k)} · 可用 ${qtyOf(v)} 份</option>`,

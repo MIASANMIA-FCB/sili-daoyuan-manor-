@@ -45,7 +45,7 @@ function isObviousNonManorEntry(entry) {
 /**
  * 扫描当前 MVU stat_data 中尚未打标且未完成归档的旧档存量条目，按每轮最多 12 件切片
  */
-export function collectPendingLegacyAuditBatch(statData, legacyTagAudit = {}, maxBatch = LEGACY_AUDIT_BATCH_SIZE) {
+export function collectPendingLegacyAuditBatch(statData, legacyTagAudit = {}, maxBatch = LEGACY_AUDIT_BATCH_SIZE, pendingOps = []) {
   const hero = statData?.主角;
   if (!hero || typeof hero !== 'object') {
     return { batch: [], totalRemaining: 0 };
@@ -53,8 +53,17 @@ export function collectPendingLegacyAuditBatch(statData, legacyTagAudit = {}, ma
 
   const auditMap = legacyTagAudit && typeof legacyTagAudit === 'object' ? legacyTagAudit : {};
   const candidates = [];
+  // 在途原物交割前暂缓补标。撤单后恢复原补检进度，不耗掉两轮额度。
+  const reserved = new Set();
+  for (const {payload} of pendingOps || []) {
+    for (const item of payload?.items || []) {
+      reserved.add(makeAuditKey(item.source === 'gear' ? 'artifact' : 'bag', item.name));
+    }
+    if (payload?.reserve) reserved.add(makeAuditKey('bag', payload.reserve));
+  }
 
   const shouldAudit = (key, entry) => {
+    if (reserved.has(key)) return {needed:false};
     const rec = auditMap[key];
     if (!rec) return { needed: true, attempt: 0 };
     if (rec.done) return { needed: false, attempt: rec.attempts || 1 };

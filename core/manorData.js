@@ -1,6 +1,6 @@
 /**
- * 玄天仙庄核心数据表（严格对齐《道渊》v5.5.7 世界观）
- * - 灵石三品体系：中品 / 上品 / 极品灵石（1:100 换算，无下品灵石）
+ * 玄天仙庄核心数据表（严格对齐《道渊》v5.6 世界观）
+ * - 灵石四品体系：下品 / 中品 / 上品 / 极品灵石（相邻 1:100）
  * - 四大殿宇专属古风晋升名（Lv.1~Lv.5 各具特色，升阶收益丰厚）
  * - 殿内设施 1~9 阶定位为精细辅助增幅，与整体殿宇大升阶拉开层次
  * - 炼丹 / 炼器品阶序列：对齐《道渊》原卡 ZOD 规则（未入门 → 一阶 ~ 十二阶，熟练度满 100 升阶并清零）
@@ -26,19 +26,20 @@ export const CRAFT_SKILL_LADDER = [
 
 export const PLOT_NAMES = ['甲号', '乙号', '丙号', '丁号', '戊号', '己号', '庚号', '辛号', '壬号'];
 
-// 灵石统一折算为「中品灵石」单位（1 上品 = 100 中品，1 极品 = 10000 中品）
-export const ACQUIRED_MANOR_OPEN_COST_MID = 1000; // 后天开辟随身洞府：10 上品灵石
+// 公开价格表及新预存单统一使用整数下品，旧接口单独保留中品单位。
+export const ACQUIRED_MANOR_OPEN_COST_LOW = 5000;
+export const ACQUIRED_MANOR_OPEN_COST_MID = ACQUIRED_MANOR_OPEN_COST_LOW / 100;
 export const ACQUIRED_COST_MULTIPLIER = 1.25; // 后天洞府建设/开垦/提纯/催熟灵石消耗倍率
 export const INNATE_FORTUNE_BONUS = { fieldGrowthPct: 15, alchemySuccess: 5, forgeSuccess: 5 };
-export const PLOT_UNLOCK_COSTS = [0, 100, 200, 600, 1500, 4000, 10000, 25000, 100000];
+export const PLOT_UNLOCK_COSTS = [0, 80, 300, 1000, 4000, 15000, 60000, 250000, 1000000];
 
 // 单块灵田灵力/肥力提纯（收益大幅强化，升至「仙」品立竿见影！）
 export const PLOT_SPIRIT_LEVELS = [
   { lv: 1, name: '低', color: '#9ab0ad', growth: 1.0, mutateBonus: 0, yieldBonus: 0, cost: 0 },
-  { lv: 2, name: '中', color: '#7de0ce', growth: 1.5, mutateBonus: 8, yieldBonus: 10, cost: 250 },
-  { lv: 3, name: '高', color: '#8ac6f8', growth: 2.2, mutateBonus: 18, yieldBonus: 25, cost: 1200 },
-  { lv: 4, name: '极', color: '#f3d284', growth: 3.2, mutateBonus: 32, yieldBonus: 45, cost: 6000 },
-  { lv: 5, name: '仙', color: '#e8a8ff', growth: 4.5, mutateBonus: 50, yieldBonus: 80, cost: 30000 },
+  { lv: 2, name: '中', color: '#7de0ce', growth: 1.5, mutateBonus: 8, yieldBonus: 10, cost: 300 },
+  { lv: 3, name: '高', color: '#8ac6f8', growth: 2.2, mutateBonus: 18, yieldBonus: 25, cost: 3000 },
+  { lv: 4, name: '极', color: '#f3d284', growth: 3.2, mutateBonus: 32, yieldBonus: 45, cost: 30000 },
+  { lv: 5, name: '仙', color: '#e8a8ff', growth: 4.5, mutateBonus: 50, yieldBonus: 80, cost: 300000 },
 ];
 
 // 四大整体殿宇专属古风名称与丰厚升阶收益（Lv.1~Lv.5）
@@ -46,30 +47,30 @@ export const HALL_BUILDING_TIERS = {
   field: [
     { lv: 1, name: '竹篱药畦', cost: 0, bonusText: '初辟荒畦，引山泉滋养凡草灵苗' },
     { lv: 2, name: '青芜药庐', cost: 800, bonusText: '灵田生长 +35% · 变异率 +6% · 额外丰收 +10%' },
-    { lv: 3, name: '翠微聚灵阁', cost: 4000, bonusText: '灵田生长 +80% · 变异率 +15% · 丰收 +22% · 催熟省石 15%' },
-    { lv: 4, name: '琼华百草殿', cost: 40000, bonusText: '灵田生长 +150% · 变异率 +28% · 丰收 +40% · 催熟省石 30%' },
-    { lv: 5, name: '建木造化仙圃', cost: 200000, bonusText: '灵田生长 +260% · 变异率 +45% · 采收保底多产 1 株且 50% 再暴击！' },
+    { lv: 3, name: '翠微聚灵阁', cost: 8000, bonusText: '灵田生长 +80% · 变异率 +15% · 丰收 +22% · 催熟省石 15%' },
+    { lv: 4, name: '琼华百草殿', cost: 80000, bonusText: '灵田生长 +150% · 变异率 +28% · 丰收 +40% · 催熟省石 30%' },
+    { lv: 5, name: '建木造化仙圃', cost: 500000, bonusText: '灵田生长 +260% · 变异率 +45% · 采收保底多产 1 株且 50% 再暴击！' },
   ],
   alchemy: [
     { lv: 1, name: '岩窟丹舍', cost: 0, bonusText: '简陋丹室，承基础丹火与药鼎运转' },
     { lv: 2, name: '青石丹庐', cost: 800, bonusText: '成丹成功率 +8% · 丹纹极品率 +10% · 炉温渐稳' },
-    { lv: 3, name: '紫烟丹鼎阁', cost: 4000, bonusText: '成丹成功率 +16% · 极品率 +22% · 15% 概率一炉双丹' },
-    { lv: 4, name: '九龙离火殿', cost: 40000, bonusText: '成丹成功率 +26% · 极品率 +38% · 30% 一炉双丹 · 炸炉护药' },
-    { lv: 5, name: '太清九转丹宫', cost: 200000, bonusText: '成丹成功率 +38% · 极品率 +60% · 50% 一炉双丹，丹香成劫！' },
+    { lv: 3, name: '紫烟丹鼎阁', cost: 8000, bonusText: '成丹成功率 +16% · 极品率 +22% · 15% 概率一炉双丹' },
+    { lv: 4, name: '九龙离火殿', cost: 80000, bonusText: '成丹成功率 +26% · 极品率 +38% · 30% 一炉双丹 · 炸炉护药' },
+    { lv: 5, name: '太清九转丹宫', cost: 500000, bonusText: '成丹成功率 +38% · 极品率 +60% · 50% 一炉双丹，丹香成劫！' },
   ],
   forge: [
     { lv: 1, name: '山崖铁棚', cost: 0, bonusText: '倚崖搭棚，仅能锻打寻常法器器胚' },
     { lv: 2, name: '玄石锻坊', cost: 800, bonusText: '成器成功率 +8% · 每轮器灵温养修复 +2%' },
-    { lv: 3, name: '引雷铸剑阁', cost: 4000, bonusText: '成器成功率 +16% · 每轮温养 +5% · 失败 20% 护住主材' },
-    { lv: 4, name: '万钧神锻殿', cost: 40000, bonusText: '成器成功率 +26% · 每轮温养 +9% · 失败 40% 护主材' },
-    { lv: 5, name: '天工紫霄器宫', cost: 200000, bonusText: '成器成功率 +38% · 每轮温养 +15% · 锻造灵宝自带神韵！' },
+    { lv: 3, name: '引雷铸剑阁', cost: 8000, bonusText: '成器成功率 +16% · 每轮温养 +5% · 失败 20% 护住主材' },
+    { lv: 4, name: '万钧神锻殿', cost: 80000, bonusText: '成器成功率 +26% · 每轮温养 +9% · 失败 40% 护主材' },
+    { lv: 5, name: '天工紫霄器宫', cost: 500000, bonusText: '成器成功率 +38% · 每轮温养 +15% · 锻造灵宝自带神韵！' },
   ],
   pets: [
     { lv: 1, name: '竹溪兽栏', cost: 0, bonusText: '竹栅清溪，可容灵宠栖息随侍' },
     { lv: 2, name: '栖灵小筑', cost: 800, bonusText: '驻守席位 +1 · 协同加速 +25% · 投喂收益 +15%' },
-    { lv: 3, name: '灵泉御兽阁', cost: 4000, bonusText: '驻守席位 +1 · 协同加速 +60% · 投喂 +35% · 每轮自养修为' },
-    { lv: 4, name: '万灵化形殿', cost: 40000, bonusText: '驻守席位 +2 · 协同加速 +110% · 投喂 +60% · 灵宠修为速增' },
-    { lv: 5, name: '太古万兽仙囿', cost: 200000, bonusText: '驻守席位 +3 · 协同加速 +180% · 投喂翻倍，万灵朝宗！' },
+    { lv: 3, name: '灵泉御兽阁', cost: 8000, bonusText: '驻守席位 +1 · 协同加速 +60% · 投喂 +35% · 每轮自养修为' },
+    { lv: 4, name: '万灵化形殿', cost: 80000, bonusText: '驻守席位 +2 · 协同加速 +110% · 投喂 +60% · 灵宠修为速增' },
+    { lv: 5, name: '太古万兽仙囿', cost: 500000, bonusText: '驻守席位 +3 · 协同加速 +180% · 投喂翻倍，万灵朝宗！' },
   ],
 };
 
@@ -88,15 +89,15 @@ export function getNextBuildingTierInfo(hallId, curLv = 1) {
 
 export const MANOR_RESONANCE = [
   { lv: 1, title: '一阶 · 山野灵庐', desc: '四殿齐达 Lv.1：仙庄初辟，四殿基础运转' },
-  { lv: 2, title: '二阶 · 清幽洞府', desc: '四殿齐达 Lv.2：全庄园运转 +25% · 丹器成功率 +6% · 每轮反哺主角灵力 +5' },
-  { lv: 3, title: '三阶 · 福地洞天', desc: '四殿齐达 Lv.3：全庄园运转 +60% · 丹器成功率 +12% · 每轮反哺灵力 +10 与修为 +2' },
-  { lv: 4, title: '四阶 · 玄天仙庄', desc: '四殿齐达 Lv.4：全庄园运转 +110% · 丹器成功率 +20% · 每轮反哺灵力 +18 与修为 +4' },
-  { lv: 5, title: '五阶 · 太初道域', desc: '四殿齐达 Lv.5：全庄园运转 +180% · 丹器 +30% · 灵植变异 +20% · 每轮反哺灵力 +30 与修为 +8！' },
+  { lv: 2, title: '二阶 · 清幽洞府', desc: '四殿齐达 Lv.2：全庄园运转 +25% · 丹器成功率 +6% · 每轮反哺主角灵力 +5、神识 +2' },
+  { lv: 3, title: '三阶 · 福地洞天', desc: '四殿齐达 Lv.3：全庄园运转 +60% · 丹器成功率 +12% · 每轮反哺灵力 +10、神识 +4、道心 +1' },
+  { lv: 4, title: '四阶 · 玄天仙庄', desc: '四殿齐达 Lv.4：全庄园运转 +110% · 丹器成功率 +20% · 每轮反哺灵力 +18、神识 +6、道心 +1' },
+  { lv: 5, title: '五阶 · 太初道域', desc: '四殿齐达 Lv.5：全庄园运转 +180% · 丹器 +30% · 灵植变异 +20% · 每轮反哺灵力 +30、神识 +8、道心 +1！' },
 ];
 
-export const FACILITY_TIER_COSTS = [0, 0, 150, 450, 1200, 3200, 8000, 20000, 50000, 120000];
+export const FACILITY_TIER_COSTS = [0, 0, 100, 500, 2000, 8000, 30000, 150000, 800000, 5000000];
 
-export const HERB_ACCELERATE_COSTS = [0, 30, 80, 200, 600, 1800, 5000, 15000, 40000, 100000];
+export const HERB_ACCELERATE_COSTS = [0, 20, 80, 500, 2000, 10000, 50000, 300000, 2000000, 10000000];
 export const HERB_MAX_STAGES = [0, 3, 4, 5, 6, 7, 8, 9, 10, 12];
 
 export function detectHerbTier(name, desc = '') {
@@ -123,7 +124,7 @@ export function detectHerbTier(name, desc = '') {
 
 export function getHerbAccelerateCost(tier) {
   const t = Math.max(1, Math.min(9, Math.round(Number(tier) || 1)));
-  return HERB_ACCELERATE_COSTS[t] || 30;
+  return HERB_ACCELERATE_COSTS[t] || 20;
 }
 
 export function getHerbMaxStage(tier) {
@@ -269,23 +270,139 @@ export const GIFT_TEMPLATES = {
   ],
 };
 
-export function detectItemTier(name, obj) {
-  const text = `${name || ''} ${obj?.等级 || ''} ${obj?.品阶 || ''} ${obj?.描述 || ''}`;
-  const cnMap = { '九阶': 9, '八阶': 8, '七阶': 7, '六阶': 6, '五阶': 5, '四阶': 4, '三阶': 3, '二阶': 2, '一阶': 1 };
-  for (const [k, v] of Object.entries(cnMap)) {
-    if (text.includes(k)) return v;
+export function detectLoreTreasureBoost(loreText = '') {
+  const s = String(loreText || '');
+  if (!s) return 0;
+  if (/(?:玄天界顶级异宝|上古至宝|先天至宝|仙界至宝|仙界重宝|仙界遗宝|通天至宝|镇界神物|顶级异宝|辅助类至宝|上古异宝[^。；]*至宝)/.test(s)) {
+    return 7;
   }
-  const numM = text.match(/([1-9])\s*阶/);
-  if (numM) return Number(numM[1]);
-  if (/仙器|帝兵/.test(text)) return 9;
-  if (/伪仙器|仙器胚/.test(text)) return 8;
-  if (/先天灵宝/.test(text)) return 7;
-  if (/通天灵宝|仿制灵宝/.test(text)) return 6;
-  if (/古宝/.test(text)) return 5;
-  if (/极品法宝|本命法宝/.test(text)) return 4;
-  if (/法宝/.test(text)) return 3;
-  if (/顶阶法器|上品法器/.test(text)) return 2;
-  return 1;
+  return 0;
+}
+
+/**
+ * 严格对齐《道渊》v5.6 词条 15 / 239 / 307 / 308 统一百艺器物品阶（1～9阶）
+ * - 支持传入世界书设定文本 loreText：通用识别受界域压制的顶级异宝/仙界残宝，保底赋予 7 阶百艺待遇
+ */
+export function detectItemTier(name, obj, loreText = '') {
+  const text = `${name || ''} ${obj?.等级 || ''} ${obj?.品阶 || ''} ${obj?.类型 || ''} ${obj?.描述 || ''}`;
+  const head = `${name || ''} ${obj?.等级 || ''} ${obj?.品阶 || ''} ${obj?.类型 || ''}`;
+  const loreBoost = detectLoreTreasureBoost(loreText);
+  const cnMap = { '九阶': 9, '八阶': 8, '七阶': 7, '六阶': 6, '五阶': 5, '四阶': 4, '三阶': 3, '二阶': 2, '一阶': 1 };
+  let explicit = 0;
+  for (const [k, v] of Object.entries(cnMap)) {
+    if (head.includes(k)) {
+      explicit = v;
+      break;
+    }
+  }
+  if (!explicit) {
+    const numM = head.match(/([1-9])\s*阶/) || text.match(/([1-9])\s*阶/);
+    if (numM) explicit = Number(numM[1]);
+    else {
+      for (const [k, v] of Object.entries(cnMap)) {
+        if (text.includes(k)) {
+          explicit = v;
+          break;
+        }
+      }
+    }
+  }
+  if (explicit) return Math.max(explicit, loreBoost);
+
+  let inferred = 1;
+  if (/真仙器|仙界仙器|帝兵/.test(text)) inferred = 9;
+  else if (/仙器/.test(text) && !/伪仙器|仙器胚/.test(text)) inferred = 8;
+  else if (/伪仙器|仙器胚/.test(text)) inferred = 7;
+  else if (/极品先天灵宝/.test(text)) inferred = 7;
+  else if (/先天灵宝/.test(text)) inferred = 6;
+  else if (/正品通天灵宝|(?:上品|极品)通天灵宝/.test(text)) inferred = 6;
+  else if (/仿制(?:通天)?灵宝|(?:下品|中品)通天灵宝/.test(text)) inferred = 5;
+  else if (/通天灵宝/.test(text)) inferred = 6;
+  else if (/古宝|极品法宝|本命法宝/.test(text)) inferred = 4;
+  else if (/法宝/.test(text)) inferred = 3;
+  else if (/(?:顶阶|上品|极品)法器/.test(text)) inferred = 2;
+  return Math.max(inferred, loreBoost);
+}
+
+const SLOT_ID_ALIASES = {
+  furnace: 'flame',
+  purifier: 'purify',
+  seal: 'condense',
+  pool: 'thunder',
+  nurture: 'nourish',
+  charm: 'bell',
+  formation: 'array',
+};
+
+function fmtNum(n) {
+  return Number(n.toFixed(2)).toString();
+}
+
+/**
+ * 纯计算：严格对齐 manorState.js computeManorBonuses 各设施槽位实效加成与差值对比
+ * 供仙庄「殿宇与器物」与「更换器物」弹窗展示，彻底替代照抄 MVU 原物描述
+ */
+export function describeFacilitySlotEffect(hallId, rawSlotId, tier, currentEffectiveTier = null) {
+  const slotId = SLOT_ID_ALIASES[rawSlotId] || rawSlotId;
+  const t = Math.max(1, Math.min(9, Math.round(Number(tier) || 1)));
+  const cur = currentEffectiveTier != null ? Math.max(1, Math.min(9, Math.round(Number(currentEffectiveTier) || 1))) : null;
+  const key = `${hallId}:${slotId}`;
+
+  const specs = {
+    'field:soil': { label: '灵植生长速度', perTier: 4, unit: '%', extra: '' },
+    'field:water': { label: '灵植丰收几率', perTier: 3, unit: '%', extra: '' },
+    'field:array': { label: '灵植珍稀变异率', perTier: 2, unit: '%', extra: '' },
+    'field:tool': { label: '采收额外产出率', perTier: 2, unit: '%', extra: '' },
+    'field:shield': { label: '护园稳固变异率', perTier: 1, unit: '%', extra: t >= 5 ? '（满五阶可助破境阵基）' : '' },
+    'alchemy:cauldron': { label: '开炉成丹率', perTier: 1.5, unit: '%', extra: '' },
+    'alchemy:fire': { label: '地火成丹率', perTier: 1.5, unit: '%', extra: '' },
+    'alchemy:purify': { label: '极品丹纹率', perTier: 2.5, unit: '%', extra: '' },
+    'alchemy:condense': { label: '锁香极品率', perTier: 2, unit: '%', extra: '' },
+    'alchemy:cabinet': { label: '存药成丹率', perTier: 0.5, unit: '%', extra: '' },
+    'forge:anvil': { label: '开炉成器率', perTier: 1.5, unit: '%', extra: '' },
+    'forge:flame': { label: '熔炉成器率', perTier: 1.5, unit: '%', extra: '' },
+    'forge:hammer': { label: '锻锤成器率', perTier: 1, unit: '%', extra: '' },
+    'forge:thunder': { label: '淬灵成器率', perTier: 0.5, unit: '%', extra: '' },
+    'forge:nourish': { label: '每轮自动修复器物损耗', perTier: 1, unit: ' 点', extra: '' },
+    'pets:nest': {
+      label: '驻守灵宠席位',
+      custom: (lv) => (lv >= 9 ? '额外 +2 席' : lv >= 5 ? '额外 +1 席' : '基础席位（五阶起扩席）'),
+      perTier: 0,
+      unit: ' 席',
+      slotsOf: (lv) => (lv >= 9 ? 2 : lv >= 5 ? 1 : 0),
+    },
+    'pets:spring': { label: '灵宠协同加速', perTier: 2, unit: '%/宠', extra: '' },
+    'pets:bell': { label: '御兽安抚亲密增益', perTier: 2, unit: '%', extra: '' },
+    'pets:array': { label: '血脉灵力温养', perTier: 2, unit: '%', extra: '' },
+    'pets:bowl': { label: '灵宠投喂吸收效率', perTier: 5, unit: '%', extra: '' },
+  };
+
+  const s = specs[key] || { label: '殿内百艺增幅', perTier: 1, unit: '%', extra: '' };
+  if (s.custom) {
+    const valText = s.custom(t);
+    let deltaText = '';
+    if (cur != null && s.slotsOf) {
+      const diff = s.slotsOf(t) - s.slotsOf(cur);
+      deltaText = diff === 0 ? '与当前持平' : diff > 0 ? `较当前槽位 +${diff} 席` : `较当前槽位 ${diff} 席`;
+    }
+    return {
+      label: s.label,
+      valueText: valText,
+      deltaText,
+      summary: `${s.label} ${valText}${deltaText ? `（${deltaText}）` : ''}`,
+    };
+  }
+
+  const val = t * s.perTier;
+  const valText = `+${fmtNum(val)}${s.unit}`;
+  let deltaText = '';
+  if (cur != null) {
+    const diff = Number(((t - cur) * s.perTier).toFixed(2));
+    if (diff === 0) deltaText = '与当前持平';
+    else deltaText = diff > 0 ? `较当前槽位 +${fmtNum(diff)}${s.unit}` : `较当前槽位 ${fmtNum(diff)}${s.unit}`;
+  }
+  const summary = `${s.label} ${valText}${deltaText ? `（${deltaText}）` : ''}${s.extra || ''}`;
+  return { label: s.label, valueText: valText, deltaText, summary };
 }
 
 export function formatTierLabel(tier) {

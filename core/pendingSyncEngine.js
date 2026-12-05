@@ -1,7 +1,7 @@
 /**
- * 玄天仙庄 v1.3.0 全量预存待办队列（Pending Queue）与双向 MVU 同步对账引擎
+ * 玄天仙庄 v1.8.0 全量预存待办队列（Pending Queue）与双向 MVU 同步对账引擎
  *
- * 核心机制（对齐魔眼视界预存设计 + 《道渊》v5.5.7 ZOD 规范）：
+ * 核心机制（对齐《道渊》v5.6 ZOD 规范）：
  * 1. 面板点击即预存：所有建设、种田、炼丹、锻器、温养、投喂、赠礼操作全部进入 pendingOps，
  *    通过事件溯源投影（projectManorContext）实时计算冻结后的可用灵石、可用储物袋库存与预览等级，支持任意单条撤销与清空。
  * 2. 零输入框污染：绝不篡改玩家聊天输入框草稿；发送消息时通过 depth:1 瞬态提示词随下一轮正文自然演绎。
@@ -9,11 +9,12 @@
  *    - 炼丹/炼器常驻成功率按 syncedMvuBuffs 净差值同步进 MVU（保留正文奇遇涨点，绝不无限叠加）；
  *    - 炼丹/炼器开炉自动校准 次数+1 与 熟练度增长，满 100 自动晋升阶级（未入门→一阶→二阶…）并清零熟练度；
  *    - 对口百艺专精功法熟练度反哺（卡 99 待正文突破境界）；
- *    - 洞天每轮被动温养（修复法宝损耗度、反哺主角灵力/修为、驻守灵宠成长）；
+ *    - 洞天每轮被动温养（修复法宝损耗度、温养主角灵力、神识、道心、驻守灵宠成长）；
  *    - 智能幂等防重扣/防漏改核账 + 按楼层快照（floorSnapshots）完美支持重roll（Swipe）与删楼回退。
  */
 
 import {
+  HALL_FACILITY_SLOTS,
   PLOT_SPIRIT_LEVELS,
   advanceCraftSkillObject,
   formatTierLabel,
@@ -21,6 +22,8 @@ import {
 import {
   applyCompactSnapshot,
   applySpiritStoneSpendToBag,
+  creditSpiritStones,
+  opCostLow,
   computeCraftSyncDelta,
   computeManorBonuses,
   extractCompactSnapshot,
@@ -31,10 +34,21 @@ import {
   sanitizeMissingEquippedItems,
   saveManorState,
 } from './manorState.js';
+import { applyFeatureOp, bindSupport, consumeSupport, finishFeatures, takeDew, takeRain } from './featureEngine.js';
+import { notifyNewEventIfNeeded, planEventCommission, upgradeFallbackEventFromMessage } from './manorEventEngine.js';
+import { companionPresence } from './hallCompanionEngine.js';
+import { cacheCompanionProfiles, collectPendingProfileAuditBatch, recordProfiles } from './companionLoreReader.js';
+import { dangerous, recordWhispers, workHall } from './companionWhisper.js';
+import { draw, slotted, observeHeart } from './featureCommon.js';
 import { applyGongfaProficiencyGain } from './gongfaEngine.js';
-import { collectPendingLegacyAuditBatch, reconcileLegacyAuditAfterTurn } from './legacyTagAuditor.js';
+import { collectPendingMarketAuditBatch, recordMarketAppraisals } from './marketEngine.js';
 import {
   getLatestFloorCursor,
+  getStateStorageKey,
+  getSTContext,
+  loadSettings,
+  showToast,
+  readCurrentMvuData,
   mutateMvuData,
   readLatestMvuData,
 } from './stHostAdapter.js';
@@ -47,8 +61,13 @@ export const HALL_CN_NAMES = {
   gift: '迎客亭',
 };
 
-let preTurnBaselineCache = null;
-let activeSettlePromise = null;
+const preTurnByChat = new Map();
+const replayByFloor = new Map();
+const settling = new Map();
+
+export function stableRoll(state, key) {
+  return draw(JSON.stringify([state.turnSerial || 0, key]));
+}
 let promptSyncHook = null;
 
 export function registerPromptSyncHook(fn) {
@@ -77,7 +96,7 @@ function deductBagItem(statData, itemName, qty = 1) {
   const bag = statData?.主角?.储物袋;
   if (!bag || typeof bag !== 'object') return false;
   const cur = Number(bag[itemName]?.数量 || 0);
-  if (cur < qty) return false;
+  if (!Number.isSafeInteger(qty) || qty < 1 || cur < qty) return false;
   const next = cur - qty;
   if (next <= 0) delete bag[itemName];
   else bag[itemName].数量 = next;
@@ -102,12 +121,40 @@ function addBagItem(statData, itemName, qty = 1, desc = '') {
  */
 export function applySinglePendingOp(op, effState, effStat) {
   if (!op || !op.type) return { ok: false, reason: '无效预存指令' };
+  // 一单完整通过才替换投影。验货、扣石、一次性加成中途失败都不污染后续玉简。
+  const { floorSnapshots, branchSnapshots, ...small } = effState;
+  const state = safeClone(small);
+  const stat = safeClone(effStat);
+  try {
+    const p = op.payload || {};
+    const cost = opCostLow(p);
+    if (!Number.isSafeInteger(cost) || !Number.isSafeInteger(p.incomeLow ?? 0) || (p.incomeLow || 0) < 0)
+      return {ok:false, reason:'玉简价款无效'};
+    if (resolveManorAccessMode(state, stat).isInnate) state.unlockedCount = Math.max(2, state.unlockedCount);
+    const feature = applyFeatureOp(op, state, stat);
+    const res = feature || applyCoreOp(op, state, stat);
+    if (!res.ok) return res;
+    if (feature && !applySpiritStoneSpendToBag(stat, cost)) return {ok:false, reason:'可用灵石不足，需 ' + formatStoneCost(cost)};
+    if (consumeSupport(op, state) === false) return {ok:false, reason:'本单依赖的伴修或临时加成已变更，请重新预存'};
+    Object.assign(effState, state);
+    Object.assign(effStat, stat);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, reason: String(e?.message || e) };
+  }
+}
+
+function applyCoreOp(op, effState, effStat) {
   const p = op.payload || {};
 
+  const used = [...(p.matsUsed || []), p.itemName].filter(Boolean);
+  if (used.some(name => /^(下|中|上|极)品灵石$/.test(name)))
+    return {ok:false, reason:'灵石不可作为普通耗材'};
+  if (op.type !== 'unequip_facility' && used.some(name => slotted(effState, name))) return {ok:false, reason:'原物正在设施槽中使用，请先卸下'};
   switch (op.type) {
     case 'open_acquired_manor': {
-      const cost = Math.max(0, Number(p.costMid) || 0);
-      if (effState.acquiredOpened) return { ok: false, reason: '随身洞府已开辟，无需重复消耗灵石' };
+      const cost = opCostLow(p);
+      if (effState.acquiredOpened || effState.fortuneOpened) return { ok: false, reason: '随身洞府已开辟，无需重复消耗灵石' };
       if (!applySpiritStoneSpendToBag(effStat, cost)) {
         return { ok: false, reason: `可用灵石不足（开辟随身洞府需 ${formatStoneCost(cost)}）` };
       }
@@ -118,7 +165,7 @@ export function applySinglePendingOp(op, effState, effStat) {
 
     case 'unlock_plot': {
       const idx = Number(p.plotIdx);
-      const cost = Math.max(0, Number(p.costMid) || 0);
+      const cost = opCostLow(p);
       if (idx !== effState.unlockedCount || effState.unlockedCount >= 9) {
         return { ok: false, reason: '请按顺序依次开垦灵田' };
       }
@@ -132,7 +179,7 @@ export function applySinglePendingOp(op, effState, effStat) {
 
     case 'upgrade_plot_spirit': {
       const idx = Number(p.plotIdx);
-      const cost = Math.max(0, Number(p.costMid) || 0);
+      const cost = opCostLow(p);
       const plot = effState.plots?.[idx];
       if (!plot || idx >= effState.unlockedCount) return { ok: false, reason: '该灵田尚未开垦' };
       if ((plot.spiritLv || 1) >= 5 || (p.nextLv && plot.spiritLv + 1 !== p.nextLv)) {
@@ -168,7 +215,7 @@ export function applySinglePendingOp(op, effState, effStat) {
 
     case 'accel_plot': {
       const idx = Number(p.plotIdx);
-      const cost = Math.max(0, Number(p.costMid) || 0);
+      const cost = opCostLow(p);
       const plot = effState.plots?.[idx];
       const herb = plot?.herb;
       if (!herb || herb.stage >= herb.maxStage) {
@@ -178,6 +225,11 @@ export function applySinglePendingOp(op, effState, effStat) {
         return { ok: false, reason: `可用灵石不足（催熟需 ${formatStoneCost(cost)}）` };
       }
       herb.stage = Math.min(herb.maxStage, Number((herb.stage + 1).toFixed(2)));
+      if (herb.stage >= herb.maxStage && !herb.mutated) {
+        const bonus = takeDew(effState, plot);
+        if (p.dewBonus != null && Number(p.dewBonus) !== Number(bonus || 0))
+          return {ok:false, reason:'甘露加成已变，请重新预存催熟'};
+      }
       if (herb.stage >= herb.maxStage && p.mutatedOnMature) {
         herb.mutated = true;
       }
@@ -213,7 +265,7 @@ export function applySinglePendingOp(op, effState, effStat) {
 
     case 'upgrade_building': {
       const hallId = p.hallId;
-      const cost = Math.max(0, Number(p.costMid) || 0);
+      const cost = opCostLow(p);
       const curLv = effState.buildings?.[hallId] || 1;
       if (curLv >= 5 || (p.nextLv && curLv + 1 !== p.nextLv)) {
         return { ok: false, reason: '殿宇等级已变更或已达极境' };
@@ -227,7 +279,7 @@ export function applySinglePendingOp(op, effState, effStat) {
 
     case 'upgrade_facility': {
       const { hallId, slotId } = p;
-      const cost = Math.max(0, Number(p.costMid) || 0);
+      const cost = opCostLow(p);
       const fac = effState.facilities?.[hallId]?.[slotId];
       if (!fac || fac.equipped || fac.tier >= 9 || (p.nextTier && fac.tier + 1 !== p.nextTier)) {
         return { ok: false, reason: '设施状态已变更或已装备自定义器物' };
@@ -243,9 +295,20 @@ export function applySinglePendingOp(op, effState, effStat) {
       const { hallId, slotId, item } = p;
       const fac = effState.facilities?.[hallId]?.[slotId];
       if (!fac || !item?.name) return { ok: false, reason: '无效设施槽位或器物' };
+      // v1.9.1 防一物分身重装锁：同一实物同一时刻仅可镇守一处设施槽
+      for (const [hId, slots] of Object.entries(effState.facilities || {})) {
+        for (const [sId, sObj] of Object.entries(slots || {})) {
+          if (sObj?.equipped?.name === item.name && !(hId === hallId && sId === slotId)) {
+            return {
+              ok: false,
+              reason: `「${item.name}」当前正安置在${HALL_CN_NAMES[hId] || hId}，请先卸下后再移置他殿`,
+            };
+          }
+        }
+      }
       const inArt = Boolean(effStat?.主角?.器物?.[item.name] && effStat.主角.器物[item.name].状态 !== '已损毁');
       const inBag = Number(effStat?.主角?.储物袋?.[item.name]?.数量 || 0) > 0;
-      if (!inArt && !inBag) {
+      if ((item.source === 'artifact' && !inArt) || (item.source === 'bag' && !inBag) || (!inArt && !inBag)) {
         return { ok: false, reason: `器物栏或储物袋中已不存在可用的「${item.name}」` };
       }
       fac.equipped = safeClone(item);
@@ -268,7 +331,7 @@ export function applySinglePendingOp(op, effState, effStat) {
           return { ok: false, reason: `储物袋可用药材「${m}」不足 1 份（请检查是否已被其他预存占用）` };
         }
       }
-      for (const m of mats) deductBagItem(effStat, m, 1);
+      for (const m of mats) if (!deductBagItem(effStat, m, 1)) return {ok:false, reason:'重复选材超过现有库存'};
       return { ok: true };
     }
 
@@ -280,7 +343,7 @@ export function applySinglePendingOp(op, effState, effStat) {
           return { ok: false, reason: `储物袋可用灵材「${m}」不足 1 份（请检查是否已被其他预存占用）` };
         }
       }
-      for (const m of mats) deductBagItem(effStat, m, 1);
+      for (const m of mats) if (!deductBagItem(effStat, m, 1)) return {ok:false, reason:'重复选材超过现有库存'};
       return { ok: true };
     }
 
@@ -329,6 +392,9 @@ export function applySinglePendingOp(op, effState, effStat) {
 
     case 'send_gift': {
       const { itemName, qty = 1 } = p;
+      const source = String(p.recKey || '').split(':')[0];
+      if (source && !effStat[source]?.[p.recName] && !(source === '人物' && effStat.NPC?.[p.recName]))
+        return {ok:false, reason:'赠礼对象已经离开或身份变更'};
       if (!deductBagItem(effStat, itemName, qty)) {
         return { ok: false, reason: `储物袋可用「${itemName}」不足 ${qty} 份` };
       }
@@ -350,24 +416,17 @@ export function projectManorContext(committedStateInput = null, rawStatInput = n
 
   // 若正文中某件已装备的原物已经损毁/消失，安全卸下
   const unequippedMissing = sanitizeMissingEquippedItems(committed, rawStat);
-  if (unequippedMissing.length && !committedStateInput) {
-    saveManorState(committed);
-  }
-
+  // 投影只读。流式生成、正文已扣原物、宿主暂时无变量均不得抹去存档待办。
   const effState = safeClone(committed);
   const effStat = safeClone(rawStat);
   const validOps = [];
+  effState.pendingOps = [];
   const invalidatedOps = [];
 
   for (const op of committed.pendingOps || []) {
     const res = applySinglePendingOp(op, effState, effStat);
-    if (res.ok) validOps.push(op);
+    if (res.ok) { validOps.push(op); effState.pendingOps.push(op); }
     else invalidatedOps.push({ op, reason: res.reason });
-  }
-
-  if (invalidatedOps.length && !committedStateInput) {
-    committed.pendingOps = validOps;
-    saveManorState(committed);
   }
 
   const accessMode = resolveManorAccessMode(effState, effStat);
@@ -394,7 +453,8 @@ export function projectManorContext(committedStateInput = null, rawStatInput = n
 
   const rawStones = readSpiritStones(rawStat);
   const effStones = readSpiritStones(effStat);
-  const frozenMid = validOps.reduce((acc, op) => acc + Math.max(0, Number(op.payload?.costMid) || 0), 0);
+  const frozenLow = validOps.reduce((acc, op) => acc + opCostLow(op.payload), 0);
+  const incomeLow = validOps.reduce((acc, op) => acc + (op.payload?.incomeLow || 0), 0);
 
   const autoSyncItems = [];
   if (craftSync.alchemy.delta !== 0) {
@@ -415,7 +475,8 @@ export function projectManorContext(committedStateInput = null, rawStatInput = n
     hero: effStat.主角 || {},
     rawStones,
     stones: effStones,
-    frozenMid,
+    frozenLow, incomeLow, invalidatedOps, unequippedMissing,
+    frozenMid: frozenLow / 100,
     accessMode,
     bonuses: effBonuses,
     craftSync,
@@ -425,20 +486,36 @@ export function projectManorContext(committedStateInput = null, rawStatInput = n
   };
 }
 
-export function capturePreTurnBaseline() {
+export function capturePreTurnBaseline(sent = true) {
   const mvu = readLatestMvuData();
   if (!mvu?.stat_data) return null;
   const cursor = getLatestFloorCursor();
   const curState = loadManorState();
-  const { batch: auditBatch } = collectPendingLegacyAuditBatch(mvu.stat_data, curState.legacyTagAudit || {});
-  preTurnBaselineCache = {
+  const projected = projectManorContext(curState, mvu.stat_data);
+  const profileAuditBatch = projected.accessMode.isOpened ? collectPendingProfileAuditBatch(projected.state, mvu.stat_data) : [];
+  const marketAuditBatch = projected.accessMode.isOpened ? collectPendingMarketAuditBatch(projected.state, mvu.stat_data) : [];
+  const eventCommission = projected.accessMode.isOpened
+    ? planEventCommission(projected.state, mvu.stat_data, {
+        opened: true,
+        ordinary: projected.accessMode.isOrdinary,
+        ops: projected.pendingOps,
+      })
+    : null;
+  const baseline = {
+    sent,
+    orderIds: curState.pendingOps.map(op=>op.id),
     cursorKey: cursor.key,
     msgId: cursor.msgId,
     statData: safeClone(mvu.stat_data),
-    auditBatch: safeClone(auditBatch),
+    anchorId: curState.lastSettledMsgId,
+    anchorSwipe: curState.lastSettledSwipeId,
+    profileAuditBatch: safeClone(profileAuditBatch),
+    marketAuditBatch: safeClone(marketAuditBatch),
+    eventCommission: safeClone(eventCommission),
     ts: Date.now(),
   };
-  return preTurnBaselineCache;
+  preTurnByChat.set(getStateStorageKey(), baseline);
+  return baseline;
 }
 
 // 同步本楼已编辑的待办列表，使返回到原 AI 楼层时也能继续原队列。
@@ -448,10 +525,21 @@ function savePendingRevision(state) {
   if (snap && cursor.msgId === state.lastSettledMsgId && cursor.swipeId === state.lastSettledSwipeId) {
     snap.pendingOps = safeClone(state.pendingOps);
   }
+  if (snap && state.branchSnapshots?.[cursor.key]) state.branchSnapshots[cursor.key] = safeClone(snap);
   saveManorState(state);
+  const prior = preTurnByChat.get(getStateStorageKey());
+  // 玩家消息已经发出之后新增的玉简留给下一轮。保留发送前库存，即使正文已动用这些原物。
+  if (!(prior?.sent && cursor.msgId > prior.anchorId)) capturePreTurnBaseline(false);
+}
+
+function editingDuringWrite() {
+  const busy = settling.has(getStateStorageKey());
+  if (busy) showToast('仙庄正在交割，请稍后再试', 'info');
+  return busy;
 }
 
 export function enqueuePendingOp({ type, label, category = 'manor', payload = {} }) {
+  if (editingDuringWrite()) return {ok:false, reason:"交割进行中"};
   const state = loadManorState();
   const projected = projectManorContext(state);
 
@@ -461,18 +549,18 @@ export function enqueuePendingOp({ type, label, category = 'manor', payload = {}
     type,
     category,
     label,
-    payload,
+    payload: safeClone(payload),
   };
+  if (projected.invalidatedOps.length) return {ok:false, reason:'有待核对的旧玉简，请先检查或撤销'};
+  if (!projected.accessMode.isOpened && type !== 'open_acquired_manor') return {ok:false, reason:'仙庄尚未开辟'};
+  try { bindSupport(op, projected.state, projected.stat); }
+  catch (e) { return {ok:false, reason:String(e?.message || e)}; }
 
   const testState = safeClone(projected.state);
   const testStat = safeClone(projected.stat);
   const check = applySinglePendingOp(op, testState, testStat);
   if (!check.ok) {
     return { ok: false, reason: check.reason };
-  }
-
-  if (!preTurnBaselineCache) {
-    capturePreTurnBaseline();
   }
 
   // 若存档尚未锚定初始楼层，立即记录当前楼层基准，确保下一轮正常识别为新楼层推进
@@ -490,6 +578,7 @@ export function enqueuePendingOp({ type, label, category = 'manor', payload = {}
 }
 
 export function removePendingOp(opId) {
+  if (editingDuringWrite()) return {removed:false, pruned:[]};
   const state = loadManorState();
   const beforeLen = state.pendingOps.length;
   const remaining = state.pendingOps.filter(x => x.id !== opId);
@@ -510,7 +599,7 @@ export function removePendingOp(opId) {
       continue;
     }
     const res = applySinglePendingOp(op, testState, testStat);
-    if (res.ok) kept.push(op);
+    if (res.ok) { kept.push(op); testState.pendingOps.push(op); }
     else pruned.push(op.label);
   }
 
@@ -521,6 +610,7 @@ export function removePendingOp(opId) {
 }
 
 export function clearAllPendingOps() {
+  if (editingDuringWrite()) return {cleared:0};
   const state = loadManorState();
   const count = state.pendingOps.length;
   state.pendingOps = [];
@@ -529,105 +619,149 @@ export function clearAllPendingOps() {
   return { cleared: count };
 }
 
+const summaries = {
+  open_acquired_manor:'炼化芥子道胚，开辟随身洞府', unlock_plot:'开垦灵田',
+  upgrade_plot_spirit:'提纯田中灵气', plant_herb:'播种灵植', accel_plot:'引灵催熟',
+  harvest_plots:'采收灵草', uproot_plot:'清理药畦', upgrade_building:'晋升殿宇',
+  upgrade_facility:'精炼设施', equip_facility:'装配设施', unequip_facility:'收回设施',
+  alchemy_brew:'开炉炼丹', forge_craft:'开炉炼器', temper_artifact:'温养器物',
+  toggle_pet:'照看灵宠', feed_pet:'投喂灵宠', send_gift:'执笺赠礼',
+  market_sale:'交割坊市货物', guard_prepare:'筹备护道', event_choice:'处理洞天机缘', seat_change:'安排殿中伴修',
+};
+
 export function summarizePendingForQuickAdvance(projected = null) {
   const ctx = projected || projectManorContext();
-  const labels = ctx.pendingOps.map(o => o.label.replace(/（.*?）/g, '')).slice(0, 4);
-  if (labels.length) {
-    return labels.join('、') + (ctx.pendingOps.length > 4 ? `等${ctx.pendingOps.length}项庶务` : '');
-  }
-  if (ctx.autoSyncItems.length) {
-    return `吸纳仙庄共鸣灵机（${ctx.autoSyncItems.join('，')}）`;
-  }
-  return '';
+  const parts = [...new Set(ctx.pendingOps.filter(o=>o.payload?.choice !== 'skip' && o.type!=='seat_change').map(o => summaries[o.type] || '处置庄务'))];
+  return parts.slice(0,4).join('、') || (ctx.autoSyncItems.length ? '调和洞天灵机' : '');
 }
 
-export function buildTurnSyncPrompt(projected = null) {
+function craftRate(payload) {
+  return Math.min(99, (Number(payload.successRate) || 0) + (payload.fireBonus || 0));
+}
+// The craft order owns the lesson even if the player changes seats later in the same queue.
+// Ordinary proficiency is written by the card or estimated below. A completed promotion resets both.
+function mentorGain(orders,stat) {
+  return orders.reduce((sum,p)=>sum+(p.assistant && companionPresence(stat,p.assistant)==='active'
+    ? Math.max(0,Math.min(8,Math.trunc(p.mentorExpBonus||0))) : 0),0);
+}
+function storyText(text) {
+  // 玩家自填的赠礼话术、旧模板和物品描述也可能带有面板数字。
+  return String(text || '').replace(/[+＋−-]?\d+(?:\.\d+)?\s*[%％]/gu, '些许')
+    .replace(/[×x]?\s*[+＋−-]?\d+(?:\.\d+)?/gu,'若干');
+}
+
+export function buildTurnSyncPrompt(projected = null, options = {}) {
   const ctx = projected || projectManorContext();
-  const { pendingOps, craftSync, accessMode } = ctx;
-  if (!accessMode?.isOpened) return '';
-  const venue = accessMode.narrativeVenue || '随身「玄天仙庄」';
-
-  const hasOps = pendingOps.length > 0;
-  const hasDelta = craftSync.alchemy.delta !== 0 || craftSync.forge.delta !== 0;
-  if (!hasOps && !hasDelta) return '';
-
-  const narrativeLines = [];
-  const mvuGuideLines = [];
-
+  const { craftSync, accessMode } = ctx;
+  const pendingOps = ctx.pendingOps.filter(o=>o.payload?.choice !== 'skip');
+  if (!accessMode?.isOpened || (!pendingOps.length && !craftSync.alchemy.delta && !craftSync.forge.delta)) return '';
+  const standalone = Boolean(options?.standalone);
+  const prose = [], ledger = [];
   for (const op of pendingOps) {
     const p = op.payload || {};
-    if (op.type === 'open_acquired_manor') {
-      narrativeLines.push(
-        `- 【芥子辟界·开辟随身洞府】主角耗费 ${formatStoneCost(p.costMid || 1000)} 购置并炼化三阶「芥子道胚」阵基，以神念后天开辟出一座随身芥子洞府（初具药园、丹室、器坊、兽栏与迎客水榭雏形）。`
-      );
-    } else if (op.type === 'alchemy_brew') {
-      const gfPart = p.gongfaName ? `，运转${p.gongfaGrade}《${p.gongfaName}》` : '';
-      const doublePart = p.doublePillChance > 0 ? `，一炉双丹几率 ${p.doublePillChance}%` : '';
-      const protectPart = p.protectHerbChance > 0 ? `，炸炉护住主药几率 ${p.protectHerbChance}%` : '';
-      narrativeLines.push(
-        `- 【开炉炼丹】主角在${venue}「${p.hallTierName}」催动【${p.cauldronDesc}】与【${p.fireDesc}】${gfPart}，投入实有药材【${(p.matsUsed || []).join('、')}】各1份，开炉炼制${p.tier ? formatTierLabel(p.tier) : ''}丹药「${p.pillName}」${p.realm ? `（用于${p.realm}）` : ''}（当前综合炼丹成功率 ${p.successRate}%，丹纹极品率 +${p.qualityPct}%${doublePart}${protectPart}）。`
-      );
-      mvuGuideLines.push(
-        `- 炼丹结算：请结合综合成功率 ${p.successRate}% 判定成丹或炸炉；若成丹请将「${p.pillName}」（触发极品丹纹或一炉双丹请体现实物数量/描述）写入 \`主角.储物袋\`；将 \`/主角/炼丹/次数\` +1，按成败增加 \`/主角/炼丹/熟练度\`（成功+20~30，失败+1~5）；若熟练度达到 100，须按《道渊》规则同步将 \`/主角/炼丹/阶级\` 晋升一阶（未入门→一阶→二阶…）并将 \`/主角/炼丹/熟练度\` 置 0。`
-      );
-    } else if (op.type === 'forge_craft') {
-      const gfPart = p.gongfaName ? `，施展${p.gongfaGrade}《${p.gongfaName}》` : '';
-      const protectPart = p.protectMatChance > 0 ? `，失败护住主材几率 ${p.protectMatChance}%` : '';
-      narrativeLines.push(
-        `- 【开炉锻器】主角在${venue}「${p.hallTierName}」以【${p.anvilDesc}】与【${p.flameDesc}】熔炼实有灵材【${(p.matsUsed || []).join('、')}】各1份${gfPart}，锻造「${p.targetName}」（当前综合炼器成功率 ${p.successRate}%${protectPart}）。`
-      );
-      mvuGuideLines.push(
-        `- 锻器结算：请结合综合成功率 ${p.successRate}% 判定成器或失败；若成器请将「${p.targetName}」按《道渊》规范写入 \`主角.器物\`（含等级、类型、损耗度:0、状态:正常、≥30字描述）；将 \`/主角/炼器/次数\` +1，按成败增加 \`/主角/炼器/熟练度\`（成功+20~30，失败+1~5）；若熟练度达到 100，须将 \`/主角/炼器/阶级\` 晋升一阶并将 \`/主角/炼器/熟练度\` 置 0。`
-      );
-    } else if (op.type === 'send_gift') {
-      narrativeLines.push(
-        `- 【迎客亭赠礼】主角取出「${p.itemName}」×${p.qty} 赠予${p.recRole || ''}「${p.recName}」（态度：${p.moodLabel}），言辞行动：${p.dialogue}`
-      );
-      mvuGuideLines.push(
-        `- 赠礼反馈：请根据「${p.recName}」的性格、当前关系与赠礼态度，在正文中描写其反应，并在 \`UpdateVariable\` 中相应调整其好感度/亲密与心声。`
-      );
-    } else if (op.type === 'feed_pet') {
-      narrativeLines.push(
-        `- 【灵宠饲喂】主角在灵宠房取出「${p.itemName}」×1 投喂灵宠「${p.petName}」（亲密+${p.addFavor}、灵力+${p.addMp}、修为+${p.addExp}）。`
-      );
-    } else if (op.type === 'temper_artifact') {
-      narrativeLines.push(
-        `- 【器灵温养】主角将「${p.artifactName}」置于炼器房温养阵中引灵脉修复损耗。`
-      );
-    } else {
-      narrativeLines.push(`- 【洞天内务】${op.label}`);
+    if (op.type==='seat_change') continue;
+    const mats = (p.matsUsed || []).join('、');
+    const gf = p.gongfaName ? '，运转《' + p.gongfaName + '》' : '';
+    const rate = craftRate(p);
+    switch (op.type) {
+      case 'open_acquired_manor':
+        prose.push('【芥子辟界】取灵石购置并炼化芥子道胚，初辟随身洞府，诸殿初具雏形。');
+        break;
+      case 'alchemy_brew':
+        prose.push('【开炉炼丹】在' + (p.hallTierName || '丹房') + '催动' + (p.cauldronDesc || '丹炉') + '与' + (p.fireDesc || '炉火') + gf + '，投入' + mats + '炼制' + (p.tier ? formatTierLabel(p.tier) : '') + p.pillName + '。');
+        ledger.push('炼丹按本炉成功率 ' + rate + '% 判定（已含本炉火脉加成），丹纹加成 ' + (p.qualityPct || 0) + '%，双丹 ' + (p.doublePillChance || 0) + '%，护主药 ' + (p.protectHerbChance || 0) + '%。成丹写入主角.储物袋，标清丹名、品级、粒数和实物单位。');
+        break;
+      case 'forge_craft':
+        prose.push('【开炉炼器】在' + (p.hallTierName || '器房') + '借' + (p.anvilDesc || '锻台') + '和' + (p.flameDesc || '炉火') + gf + '，以' + mats + '炼制' + p.targetName + '。');
+        ledger.push('炼器按本炉成功率 ' + rate + '% 判定（已含本炉火脉加成），护主材 ' + (p.protectMatChance || 0) + '%。成器按原卡写入主角.器物，含等级、类型、损耗度、状态和描述。');
+        break;
+      case 'send_gift': {
+        const source = String(p.recKey || '').split(':')[0];
+        const field = source === '道侣' ? '亲密' : source === '灵宠' ? '亲密度' : '好感';
+        prose.push('【迎客亭】取出「' + p.itemName + '」赠予' + p.recName + '，按其性格与' + (p.moodLabel || '赠礼') + '态度描写反应。话意可化用「' + (p.dialogue || '') + '」。');
+        ledger.push('赠礼数量 ' + (p.qty || 1) + '，按词条227更新 ' + source + '.' + p.recName + '.' + field + ' 等实际字段，已有同名玉简同步其好感度与关系，保留历史记录。');
+        break;
+      }
+      case 'feed_pet':
+        prose.push('取「' + p.itemName + '」喂养' + p.petName + '。');
+        ledger.push('灵宠.' + p.petName + '由仙庄结算亲密度 +' + p.addFavor + '、灵力 +' + p.addMp + '、修为 +' + p.addExp + '。');
+        break;
+      case 'temper_artifact': prose.push('引灵脉温养「' + p.artifactName + '」。'); break;
+      case 'plant_herb': prose.push('种下「' + p.itemName + '」。'); break;
+      case 'harvest_plots': prose.push('采收' + p.harvestList.map(h=>h.outName).join('、') + '。'); break;
+      case 'equip_facility': {
+        const hallName = HALL_CN_NAMES[p.hallId] || '洞天殿宇';
+        const slotName =
+          p.slotName ||
+          (HALL_FACILITY_SLOTS[p.hallId] || []).find((s) => s.id === p.slotId)?.slotName ||
+          '设施槽';
+        const itemName = p.item?.name || '器物';
+        prose.push(
+          `将「${itemName}」安置入随身仙庄${hallName}「${slotName}」引洞天灵脉镇守温养（遇敌斗法时仍可随心念随时召出御敌）。`,
+        );
+        ledger.push(
+          `器物「${itemName}」现已安置入随身仙庄${hallName}${slotName}，请顺势在变量更新中同步更新该器物在 主角.器物 中的当前状态（体现镇守仙庄且随念可召，切勿将其从器物栏删除或标为损毁）。`,
+        );
+        break;
+      }
+      case 'unequip_facility': {
+        const hallName = HALL_CN_NAMES[p.hallId] || '洞天殿宇';
+        const prevName = p.prevName || p.itemName || '器物';
+        prose.push(`将「${prevName}」自随身仙庄${hallName}撤回随身收管。`);
+        ledger.push(`器物「${prevName}」已自仙庄设施位收回随身（未在仙庄驻守），请顺势在变量更新中将其状态恢复为常规可用。`);
+        break;
+      }
+      case 'event_choice':
+        if (p.effect === 'major_clue' && p.quest) {
+          prose.push('【紫气天机】' + (p.narrative || '') + ' 请顺势在正文中自然引出此桩机缘异象与前路凶险征兆（严守词条九等价交换铁律：本轮仅揭示线索与考验端倪，严禁当场直接赐予终极宝物）。');
+          ledger.push('玩家已接下紫气天机引子，请在 <JSONPatch> 中向 /机遇/' + p.quest.title + ' 新增条目（难度：' + p.quest.difficulty + '，目标：' + p.quest.goal + '，机缘：' + p.quest.reward + '，引言：' + p.quest.quote + '），若本轮正文已润色更佳措辞可微调但须保留同名键且引言不少于三十字。');
+        }
+        break;
+      default:
+        if (!p.narrative) prose.push([summaries[op.type],p.nextName || p.slotName || p.petName || p.herbName].filter(Boolean).join(' · '));
     }
+    const inPerson=p.assistant && companionPresence(ctx.stat||{},p.assistant)==='active';
+    // Recheck at send time. Old v1.7.0 craft orders may still contain an unmarked, face-to-face line.
+    const isMajorEvent = op.type === 'event_choice' && p.effect === 'major_clue' && p.quest;
+    if (!isMajorEvent && p.narrative && (!workHall[op.type] || !p.assistant || (inPerson && !dangerous(ctx.stat)))) prose.push(p.narrative);
+    if (inPerson && p.mentorExpBonus) ledger.push('高阶指点 · '+p.assistant+'令本炉额外熟练度 +'+p.mentorExpBonus+'，由仙庄单独结算。变量补丁只记通常所得，严禁重复加入指点。');
+    if (p.details) ledger.push(p.details);
+    if (opCostLow(p)) ledger.push((summaries[op.type] || '庄务') + '冻结 ' + formatStoneCost(opCostLow(p)) + '，由仙庄扣付。');
   }
-
-  if (craftSync.alchemy.delta !== 0) {
-    mvuGuideLines.push(
-      `- 仙庄丹道加成同步：\`/主角/炼丹/成功率\` 现应为 ${craftSync.alchemy.targetMvu}（本体基础 ${craftSync.alchemy.intrinsicBase} + 仙庄丹房/灵根/丹诀净加成 ${craftSync.alchemy.manorBuff}）。`
-    );
+  for (const [kind, title] of [['alchemy','炼丹'],['forge','炼器']]) {
+    if (craftSync[kind].delta) ledger.push(title + '常驻成功率目标 ' + craftSync[kind].targetMvu + '%，由仙庄差量同步，勿手动叠加。');
   }
-  if (craftSync.forge.delta !== 0) {
-    mvuGuideLines.push(
-      `- 仙庄器道加成同步：\`/主角/炼器/成功率\` 现应为 ${craftSync.forge.targetMvu}（本体基础 ${craftSync.forge.intrinsicBase} + 仙庄器房/灵根/器典净加成 ${craftSync.forge.manorBuff}）。`
-    );
+  if (pendingOps.some(o=>['alchemy_brew','forge_craft'].includes(o.type))) {
+    ledger.push('依成败更新对应炼丹或炼器次数与熟练度。每炉次数 +1，成功 +20～30，失败 +1～5，满100升阶清零。精确更新子路径。');
   }
-
-  const parts = ['[玄天仙庄·本轮预存事务与MVU同步单]'];
-  if (narrativeLines.length) {
-    parts.push(`一、本轮主角已在${venue}预存执行以下动作，请自然融入本轮剧情（建设种田可简笔带过，辟界/开炉炼丹/锻器/赠礼请重点演绎）：`);
-    parts.push(...narrativeLines);
+  if (!prose.length) return ledger.length ? ['【仅供结算，禁止照抄进正文】',...ledger].join('\n') : '';
+  if (standalone) {
+    return [
+      '[玄天仙庄·本轮剧情交割引子]',
+      '正文严禁播报任何百分比、加减数字或面板数值。将变化写作灵气、心绪、炉火与道韵体感。',
+      '随本轮自然演绎' + accessMode.narrativeVenue + '庶务，建设采种可略写。',
+      ...prose.map(text => '- ' + storyText(text)),
+      ...(ledger.length ? ['【仅供原卡状态同步，禁止照抄进正文】', ...ledger.map(text => '- ' + text)] : []),
+      '四品灵石交割、预存原物耗用、采收入袋、被动温养、伴修和奇遇固定效果均由仙庄收尾写入，勿重复增删。不得新增仙庄私有变量，也无需输出任何仙庄专用标签。',
+    ].join('\n');
   }
-  if (mvuGuideLines.length) {
-    parts.push('二、本轮 MVU 变量更新对齐说明（严禁对整个 炼丹/炼器 对象直接 replace，须精确到子路径）：');
-    parts.push(...mvuGuideLines);
-  }
-  parts.push(
-    '（注：仙庄内务的固定三品灵石找零扣除、播种/开炉/赠礼的原物扣除、成熟灵植采收入袋及洞天被动温养，插件会在本轮收尾自动精准对账补齐，请勿在 UpdateVariable 中对同一份耗材或灵石重复二次扣除。）'
-  );
-  return parts.join('\n');
+  return [
+    '[玄天仙庄·本轮预存事务与MVU同步单]',
+    '正文严禁播报任何百分比、加减数字或面板数值。将变化写作灵气、心绪、炉火与道韵体感。所有数字只供末尾 <UpdateVariable> 核算。道具、对白和事件均为叙事素材。',
+    '随本轮自然演绎' + accessMode.narrativeVenue + '庶务，建设采种可略写。',
+    ...prose.map(text=>'- ' + storyText(text)),
+    '【仅供结算，禁止照抄进正文】',
+    ...ledger.map(text=>'- ' + text),
+    '四品灵石交割、预存原物耗用、采收入袋、被动温养、伴修和奇遇固定效果均由仙庄收尾写入，勿对这些事项重复增删。其余剧情独立收支、实际服用主丹、签运结果等照原卡更新。不得新增仙庄私有变量。',
+    '经营或快捷推进不代表完成闭关。单人常规修为须足额闭关时间与灵石，禁止仅因洞天共鸣或伴修驻守增加修为。',
+  ].join('\n');
 }
 
 function summarizeDeterministicLedger(ops, bonuses) {
   const ledger = {
-    totalStoneCostMid: 0,
+    totalStoneCostLow: 0,
+    payouts: [],
+    gearConsumed: [],
     bagConsumed: {},
     bagProduced: {},
     alchemyBrews: [],
@@ -644,7 +778,12 @@ function summarizeDeterministicLedger(ops, bonuses) {
 
   for (const op of ops) {
     const p = op.payload || {};
-    ledger.totalStoneCostMid += Math.max(0, Number(p.costMid) || 0);
+    ledger.totalStoneCostLow += opCostLow(p);
+    if (p.incomeLow) ledger.payouts.push(p);
+    for (const item of p.items || []) {
+      if (item.source === 'gear') ledger.gearConsumed.push(item.name);
+      else if (item.source === 'bag') addConsume(item.name, item.qty);
+    }
 
     switch (op.type) {
       case 'plant_herb':
@@ -699,161 +838,246 @@ function summarizeDeterministicLedger(ops, bonuses) {
   return ledger;
 }
 
-/**
- * 回合推进、预存提交与幂等 MVU 对账引擎
- */
-export async function settleTurnIfNeeded(force = false) {
-  if (activeSettlePromise) return activeSettlePromise;
+// 预存收支单独核算，避免把同轮卖货待收款抵作建设本金，也不把任意剧情净支出当作已付。
+// 只认完整四品付款组合；交易还要求有对应原物流出记录。缺款、缺货或部分交割交由核对。
+function reconcileInventory(sd, before, ledger) {
+  const bag = sd.主角.储物袋;
+  const oldBag = before.主角?.储物袋 || {};
+  const sold = ledger.payouts.flatMap(p => p.items || []);
+  const left = it => it.source === 'gear' ? !sd.主角.器物?.[it.name]
+    : (oldBag[it.name]?.数量 || 0) - (bag[it.name]?.数量 || 0) >= it.qty;
+  const observedSale = sold.length > 0 && sold.every(left);
+  const expected = {主角:{储物袋: safeClone(oldBag)}};
+  const sameWallet = () => {
+    const a = readSpiritStones(expected), b = readSpiritStones(sd);
+    return Object.keys(a).every(k => a[k] === b[k]);
+  };
+  const pay = doc => {
+    if (!applySpiritStoneSpendToBag(doc, ledger.totalStoneCostLow)) throw new Error('可用灵石已变动，请核对冻结与剧情支出');
+  };
+  const receive = doc => {
+    for (const p of ledger.payouts) {
+      if (!creditSpiritStones(doc, p.incomeLow, p.maximumUnitLow)) throw new Error('交割币种或金额异常');
+    }
+  };
+  pay(expected);
+  let paid = ledger.totalStoneCostLow > 0 && sameWallet();
+  receive(expected);
+  let credited = observedSale && sameWallet();
+  if (credited) paid = true;
+  else if (observedSale) {
+    expected.主角.储物袋 = safeClone(oldBag);
+    receive(expected);
+    credited = sameWallet();
+    if (!credited && readSpiritStones(sd).totalLow > readSpiritStones(before).totalLow) {
+      throw new Error('原物与灵石均有变动，无法确认寄拍是否已交割。请核对剧情收支或撤销已交割玉简');
+    }
+  }
+  if (!paid) pay(sd);
+  if (!credited) receive(sd);
 
-  activeSettlePromise = (async () => {
+  const names = new Set([...Object.keys(ledger.bagConsumed), ...Object.keys(ledger.bagProduced)]);
+  for (const name of names) {
+    const spent = ledger.bagConsumed[name] || 0;
+    const gain = ledger.bagProduced[name]?.qty || 0;
+    const observed = Number(bag[name]?.数量 || 0) - Number(oldBag[name]?.数量 || 0);
+    // 同轮可先采收再使用，只补未入账部分，保留其他剧情产出。
+    let net = gain - spent;
+    if (observed === net) continue;
+    if (observed < 0 && spent) net += Math.min(spent, -observed);
+    if (observed > 0 && gain) net -= Math.min(gain, observed);
+    if (net < 0 && !deductBagItem(sd, name, -net)) throw new Error('「' + name + '」数量发生变化，请核对原物');
+    if (net > 0) addBagItem(sd, name, net, ledger.bagProduced[name]?.desc || oldBag[name]?.描述);
+  }
+  for (const name of ledger.gearConsumed) {
+    if (sd.主角.器物?.[name]) delete sd.主角.器物[name];
+  }
+}
+
+function rememberFloor(state, cursor) {
+  state.lastSettledMsgId = cursor.msgId;
+  state.lastSettledSwipeId = cursor.swipeId;
+  state.floorSnapshots[String(cursor.msgId)] = extractCompactSnapshot(state);
+}
+
+// Re-reading the current reply (including a late streaming suffix) must never run its ledger twice.
+function readCompanionFloor(state,stat,msg) {
+  if (!stat?.主角 || !resolveManorAccessMode(state,stat).isOpened) return false;
+  const prev=JSON.stringify(state.companionProfiles);
+  cacheCompanionProfiles(state,stat);
+  const isStandalone = loadSettings().aiMode === 'standalone';
+  const validMsg = !isStandalone && msg && !msg.is_user && !msg.is_system;
+  const profChanged = validMsg && recordProfiles(state, stat, msg, []);
+  const marketChanged = validMsg && recordMarketAppraisals(state, stat, msg, []);
+  const eventUpgraded = validMsg && upgradeFallbackEventFromMessage(state, stat, msg);
+  const changed = validMsg && recordWhispers(state, stat, msg);
+  return Boolean(changed || profChanged || marketChanged || eventUpgraded || prev !== JSON.stringify(state.companionProfiles));
+}
+export function refreshCompanionFloor() {
+  const scope=getStateStorageKey(), cursor=getLatestFloorCursor(), state=loadManorState();
+  if (settling.has(scope)||cursor.msgId<0||cursor.isUser||state.lastSettledMsgId!==cursor.msgId||
+      state.lastSettledSwipeId!==cursor.swipeId) return;
+  if (readCompanionFloor(state,readCurrentMvuData()?.stat_data,getSTContext()?.chat?.[cursor.msgId])) {
+    rememberFloor(state,cursor);
+    saveManorState(state,scope);
+  }
+}
+
+function historicalStat(msgId) {
+  const chat = getSTContext()?.chat;
+  for (let i = msgId; i >= 0 && chat; i--) {
+    const m = chat[i], sd = m?.variables?.[m?.swipe_id ?? 0]?.stat_data;
+    if (sd?.主角) return sd;
+  }
+  return null;
+}
+
+export async function settleTurnIfNeeded(force = false) {
+  const scope = getStateStorageKey();
+  // 宿主变量事件与延迟渲染事件可能同时抵达。只合并同一聊天的结算。
+  if (settling.has(scope)) return settling.get(scope);
+  const run = async () => {
     const cursor = getLatestFloorCursor();
     const state = loadManorState();
-
-    // 0. 首次加载新存档/中途装插件时：仅锚定当前楼层基准快照，绝不在页面刷新瞬间误推进一轮
-    if (!force && state.lastSettledMsgId < 0 && cursor.msgId >= 0) {
-      state.lastSettledMsgId = cursor.msgId;
-      state.lastSettledSwipeId = cursor.swipeId;
-      state.floorSnapshots[String(cursor.msgId)] = extractCompactSnapshot(state);
-      saveManorState(state);
-      notifyPromptSync();
-      return { settled: false, anchoredInitialFloor: true };
+    if (cursor.msgId < 0) return { settled:false };
+    const floorKey = scope + '/' + cursor.msgId;
+    const save = () => {
+      // 写回等待期间用户可能切换了对话，存档始终归属发起结算的聊天。
+      saveManorState(state, scope);
+      preTurnByChat.delete(scope);
+      if (scope === getStateStorageKey()) notifyPromptSync();
+    };
+    if (!force && state.lastSettledMsgId < 0) {
+        const initialStat = readLatestMvuData()?.stat_data;
+        observeHeart(state, initialStat?.主角);
+        if (resolveManorAccessMode(state, initialStat).isInnate) state.fortuneOpened = true;
+        readCompanionFloor(state,initialStat,getSTContext()?.chat?.[cursor.msgId]);
+      rememberFloor(state, cursor);
+      save();
+      return { settled:false, anchoredInitialFloor:true };
     }
-
-    // 1. 检测删楼回退
-    if (!force && cursor.msgId >= 0 && state.lastSettledMsgId >= 0 && cursor.msgId < state.lastSettledMsgId) {
-      const snapKeys = Object.keys(state.floorSnapshots || {})
-        .map(Number)
-        .filter(n => Number.isFinite(n) && n <= cursor.msgId)
-        .sort((a, b) => b - a);
-      if (snapKeys.length > 0) {
-        applyCompactSnapshot(state, state.floorSnapshots[String(snapKeys[0])]);
-      }
-      // 已删除时间线的快照不能被以后复用同一楼层号的新正文读取。
-      for (const key of Object.keys(state.floorSnapshots || {})) {
-        if (Number(key) > cursor.msgId) delete state.floorSnapshots[key];
-      }
-      state.lastSettledMsgId = cursor.msgId;
-      state.lastSettledSwipeId = cursor.swipeId;
-      saveManorState(state);
-      notifyPromptSync();
-      return { settled: false, rolledBack: true };
-    }
-
-    // 玩家刚发完消息、AI 尚未生成回复楼层时不提前结算
-    if (!force && cursor.isUser) {
-      return { settled: false, waitingAssistant: true };
-    }
-
-    const isSwipeRegen =
-      !force &&
-      cursor.msgId >= 0 &&
-      cursor.msgId === state.lastSettledMsgId &&
-      cursor.swipeId !== state.lastSettledSwipeId;
-
-    const isNewAssistantTurn =
-      force ||
-      (cursor.msgId >= 0 && cursor.msgId > state.lastSettledMsgId);
-
-    if (!isSwipeRegen && !isNewAssistantTurn) {
-      const curMvu = readLatestMvuData();
-      if (curMvu?.stat_data) {
-        const dropped = sanitizeMissingEquippedItems(state, curMvu.stat_data);
-        if (dropped.length) saveManorState(state);
-      }
-      notifyPromptSync();
-      return { settled: false };
-    }
-
-    // 2. 同楼层重roll（Swipe）：从上一楼层快照还原庄园与该轮预存操作
-    if (isSwipeRegen) {
-      const prevKeys = Object.keys(state.floorSnapshots || {})
-        .map(Number)
-        .filter(n => Number.isFinite(n) && n < cursor.msgId)
-        .sort((a, b) => b - a);
-      const previous = prevKeys.length ? state.floorSnapshots[String(prevKeys[0])] : null;
-      if (previous) applyCompactSnapshot(state, previous);
-      if (!Array.isArray(previous?.pendingOps) && !state.pendingOps.length && Array.isArray(state.lastTurnOps) && state.lastTurnOps.length) {
-        state.pendingOps = safeClone(state.lastTurnOps);
-      }
-    } else if (cursor.msgId >= 1) {
-      const prevAnchor = String(cursor.msgId - 1);
-      if (!state.floorSnapshots?.[prevAnchor]) {
-        state.floorSnapshots[prevAnchor] = extractCompactSnapshot(state);
-      }
-    }
-
-    const afterMvu = readLatestMvuData();
-    const afterStat = afterMvu?.stat_data || {};
-    const baselineStat = preTurnBaselineCache?.statData || afterStat;
-
-    // 3. 将本轮预存操作正式提交到庄园状态
-    sanitizeMissingEquippedItems(state, afterStat);
-    const opsToCommit = safeClone(state.pendingOps || []);
-    const tempStatForReplay = safeClone(baselineStat);
-    const appliedOps = [];
-    for (const op of opsToCommit) {
-      const res = applySinglePendingOp(op, state, tempStatForReplay);
-      if (res.ok) appliedOps.push(op);
-    }
-
-    // 3.5 未开辟洞府（纯战斗档）时仅更新楼层游标与快照，不触发任何仙庄MVU写入与静默补标
-    const postAccess = resolveManorAccessMode(state, afterStat);
-    if (!postAccess.isOpened) {
-      state.pendingOps = [];
-      if (cursor.msgId >= 0) {
-        state.lastSettledMsgId = cursor.msgId;
-        state.lastSettledSwipeId = cursor.swipeId;
-        state.floorSnapshots[String(cursor.msgId)] = extractCompactSnapshot(state);
-      }
-      saveManorState(state);
-      preTurnBaselineCache = null;
-      notifyPromptSync();
-      return { settled: false, lockedManor: true };
-    }
-    if (postAccess.isInnate && state.unlockedCount < 2) {
-      state.unlockedCount = 2;
-    }
-
-    // 4. 结算本轮灵田生长（本轮新种下的灵植从 0 起步，此前已在田里的推进 1 轮）
-    const bonuses = computeManorBonuses(state, afterStat);
-    let maturedNow = 0;
-    for (let i = 0; i < state.unlockedCount; i++) {
-      const plot = state.plots[i];
-      if (!plot?.herb) continue;
-      if (plot.herb.plantedThisTurn) {
-        delete plot.herb.plantedThisTurn;
-        continue;
-      }
-      if (plot.herb.stage >= plot.herb.maxStage) continue;
-      const sp = PLOT_SPIRIT_LEVELS[(plot.spiritLv || 1) - 1] || PLOT_SPIRIT_LEVELS[0];
-      const step = sp.growth * (1 + bonuses.fieldGrowthPct / 100);
-      plot.herb.stage = Math.min(plot.herb.maxStage, Number((plot.herb.stage + step).toFixed(2)));
-      if (plot.herb.stage >= plot.herb.maxStage) {
-        maturedNow++;
-        if (!plot.herb.mutated && Math.random() * 100 < sp.mutateBonus + bonuses.fieldMutatePct) {
-          plot.herb.mutated = true;
+    if (cursor.msgId < state.lastSettledMsgId) {
+      const prev = Object.keys(state.floorSnapshots).map(Number).filter(n=>n<=cursor.msgId).sort((a,b)=>b-a)[0];
+      applyCompactSnapshot(state, state.branchSnapshots[cursor.key] || state.floorSnapshots[prev]);
+      for (const key of Object.keys(state.floorSnapshots)) {
+        if (+key > cursor.msgId) {
+          delete state.floorSnapshots[key];
+          replayByFloor.delete(scope + '/' + key);
         }
       }
+      for (const k of Object.keys(state.branchSnapshots)) if (+k.split(':')[0] > cursor.msgId) delete state.branchSnapshots[k];
+      rememberFloor(state, cursor);
+      save();
+      return { settled:false, rolledBack:true };
     }
-    for (const p of state.plots) {
-      delete p.pendingNew;
-      delete p.pendingSpirit;
+    if (cursor.isUser) return { settled:false, waitingAssistant:true };
+    const sameFloor = cursor.msgId === state.lastSettledMsgId;
+    const msg = getSTContext()?.chat?.[cursor.msgId];
+    if (sameFloor && cursor.swipeId === state.lastSettledSwipeId) {
+      const liveStat = readCurrentMvuData()?.stat_data;
+      if (readCompanionFloor(state, liveStat, msg)) {
+        rememberFloor(state, cursor);
+        saveManorState(state, scope);
+      }
+      const isStand = loadSettings().aiMode === 'standalone';
+      const lateAudit =
+        isStand &&
+        Boolean(liveStat?.主角) &&
+        resolveManorAccessMode(state, liveStat).isOpened &&
+        (collectPendingMarketAuditBatch(state, liveStat).length > 0 ||
+          collectPendingProfileAuditBatch(state, liveStat).length > 0);
+      return { settled: false, needsStandaloneBroker: lateAudit };
+    }
+    if (msg?.is_system || (typeof msg?.mes === 'string' && !msg.mes.trim() && !msg.swipes?.[cursor.swipeId]?.trim())) return { settled:false, waitingAssistant:true };
+    const afterStat = readCurrentMvuData()?.stat_data;
+    if (!afterStat?.主角) return { settled:false, waitingVariables:true };
+
+    const captured = preTurnByChat.get(scope);
+    let baseline = captured?.anchorId === state.lastSettledMsgId && captured?.anchorSwipe === state.lastSettledSwipeId ? captured : null;
+    if (sameFloor) {
+      state.branchSnapshots[cursor.msgId + ':' + state.lastSettledSwipeId] = extractCompactSnapshot(state);
+      // 返回已结算分支时，宿主同步还原自己的 MVU，仙庄仅恢复对应快照，绝不再次支付。
+      if (state.branchSnapshots[cursor.key]) {
+        applyCompactSnapshot(state, state.branchSnapshots[cursor.key]);
+        delete state.branchSnapshots[cursor.key];
+        rememberFloor(state, cursor);
+        save();
+        return { settled:false, restoredSwipe:true };
+      }
+      const prev = Object.keys(state.floorSnapshots).map(Number).filter(n=>n<cursor.msgId).sort((a,b)=>b-a)[0];
+      const previous = state.floorSnapshots[prev];
+      const legacyOps = state.lastTurnOps;
+      if (previous) applyCompactSnapshot(state, previous);
+      else {
+        // 安装时已经存在的锚点楼，没有可供重放的上一轮。
+        readCompanionFloor(state,afterStat,msg);
+        rememberFloor(state, cursor);
+        save();
+        return { settled:false, anchoredInitialFloor:true };
+      }
+      if (!Array.isArray(previous.pendingOps) && !state.pendingOps.length) state.pendingOps = legacyOps || [];
+      baseline = replayByFloor.get(floorKey);
+    } else if (cursor.msgId >= 1 && !state.floorSnapshots[cursor.msgId-1]) {
+      state.floorSnapshots[cursor.msgId-1] = extractCompactSnapshot(state);
     }
 
-    // 5. 汇总本轮确定性账本并与最新楼层 MVU 做幂等核账补齐
-    const ledger = summarizeDeterministicLedger(appliedOps, bonuses);
+    const baselineStat = baseline?.statData || historicalStat(cursor.msgId-1) || afterStat;
+    observeHeart(state, baselineStat.主角);
+    const sentIds = baseline?.sent && !sameFloor ? new Set(baseline.orderIds) : null;
+    const opsToCommit = safeClone(state.pendingOps.filter(op=>!sentIds || sentIds.has(op.id)));
+    const deferred = sentIds ? state.pendingOps.filter(op=>!sentIds.has(op.id)) : [];
+    // 用户发送楼作为当前回复的回放基准，只保存本轮已送出的玉简。
+    if (!sameFloor && state.floorSnapshots[cursor.msgId-1]) {
+      state.floorSnapshots[cursor.msgId-1].pendingOps = safeClone(opsToCommit);
+    }
+    sanitizeMissingEquippedItems(state, baselineStat);
+    const tempStatForReplay = safeClone(baselineStat);
+    const appliedOps = [];
+    state.pendingOps = [];
+    for (const op of opsToCommit) {
+      const res = applySinglePendingOp(op, state, tempStatForReplay);
+      if (!res.ok) return {settled:false, reason:'玉简保留待核对。' + res.reason};
+      appliedOps.push(op);
+      state.pendingOps.push(op);
+    }
+    if (resolveManorAccessMode(state, baselineStat).isInnate) state.fortuneOpened = true;
+    observeHeart(state, afterStat.主角);
+    const postAccess = resolveManorAccessMode(state, afterStat);
+    if (!postAccess.isOpened) {
+      if (appliedOps.length) return {settled:false, reason:'气运状态变化，待办已保留'};
+      state.pendingOps = deferred;
+      rememberFloor(state, cursor);
+      save();
+      return { settled:false, lockedManor:true };
+    }
+    if (postAccess.isInnate) {
+      state.fortuneOpened = true;
+      state.unlockedCount = Math.max(2, state.unlockedCount);
+    }
+    sanitizeMissingEquippedItems(state, afterStat);
+
+    let maturedNow = 0;
+    const isStandalone = loadSettings().aiMode === 'standalone';
+    // Preserve the last local portrait before an NPC moves out of the scene.
+    cacheCompanionProfiles(state,baselineStat);
+    const profileAuditBatch = baseline?.profileAuditBatch ?? collectPendingProfileAuditBatch(state, baselineStat);
+    const marketAuditBatch = baseline?.marketAuditBatch ?? collectPendingMarketAuditBatch(state, baselineStat);
+    const eventCommission =
+      baseline && Object.hasOwn(baseline, 'eventCommission')
+        ? baseline.eventCommission
+        : planEventCommission(state, baselineStat, {
+            opened: true,
+            ordinary: postAccess.isOrdinary,
+            ops: appliedOps,
+          });
     const prevSyncedBuffs = safeClone(state.syncedMvuBuffs || { alchemySuccess: 0, forgeSuccess: 0 });
     let nextSyncedBuffs = safeClone(prevSyncedBuffs);
     const craftPromotions = [];
     let repairedCount = 0;
-    const sentAuditBatch = Array.isArray(preTurnBaselineCache?.auditBatch)
-      ? preTurnBaselineCache.auditBatch
-      : collectPendingLegacyAuditBatch(baselineStat, state.legacyTagAudit || {}).batch;
-    let nextLegacyTagAudit = safeClone(state.legacyTagAudit || {});
-    let legacyTaggedCount = 0;
-    let legacyRepairedDescCount = 0;
+    const legacyTaggedCount = 0;
+    const legacyRepairedDescCount = 0;
 
-    await mutateMvuData((sd) => {
+    const written = await mutateMvuData((sd) => {
       if (!sd.主角 || typeof sd.主角 !== 'object') sd.主角 = {};
       if (!sd.主角.储物袋 || typeof sd.主角.储物袋 !== 'object') sd.主角.储物袋 = {};
       if (!sd.主角.炼丹 || typeof sd.主角.炼丹 !== 'object') {
@@ -863,42 +1087,40 @@ export async function settleTurnIfNeeded(force = false) {
         sd.主角.炼器 = { 阶级: '未入门', 熟练度: 0, 成功率: 0, 次数: 0 };
       }
 
-      // 5.1 三品灵石扣除核账
-      if (ledger.totalStoneCostMid > 0) {
-        const baseStones = readSpiritStones(baselineStat);
-        const curStones = readSpiritStones(sd);
-        const alreadyDeducted = Math.max(0, baseStones.totalMid - curStones.totalMid);
-        const unpaidMid = Math.max(0, ledger.totalStoneCostMid - alreadyDeducted);
-        if (unpaidMid > 0) {
-          applySpiritStoneSpendToBag(sd, Math.min(curStones.totalMid, unpaidMid));
+      cacheCompanionProfiles(state,sd);
+      if (!isStandalone) {
+        recordProfiles(state, sd, msg, profileAuditBatch);
+        recordMarketAppraisals(state, sd, msg, marketAuditBatch);
+      }
+      const bonuses = computeManorBonuses(state,sd);
+      const ledger = summarizeDeterministicLedger(appliedOps, bonuses);
+      // Draw growth only on the branch whose inventory and companion profiles are being committed.
+      for (let i = 0; i < state.unlockedCount; i++) {
+        const plot = state.plots[i];
+        if (!plot?.herb) continue;
+        if (plot.herb.plantedThisTurn) {
+          delete plot.herb.plantedThisTurn;
+          continue;
+        }
+        if (plot.herb.stage >= plot.herb.maxStage) continue;
+        const sp = PLOT_SPIRIT_LEVELS[(plot.spiritLv || 1) - 1] || PLOT_SPIRIT_LEVELS[0];
+        const step = sp.growth * (1 + bonuses.fieldGrowthPct / 100) * (1 + takeRain(state, plot));
+        plot.herb.stage = Math.min(plot.herb.maxStage, Number((plot.herb.stage + step).toFixed(2)));
+        if (plot.herb.stage >= plot.herb.maxStage) {
+          maturedNow++;
+          if (!plot.herb.mutated && stableRoll(state, "mature:" + i + ":" + plot.herb.name) * 100 < sp.mutateBonus + bonuses.fieldMutatePct + takeDew(state, plot)) {
+            plot.herb.mutated = true;
+          }
         }
       }
-
-      // 5.2 消耗原物核账
-      const baseBag = baselineStat?.主角?.储物袋 || {};
+      for (const p of state.plots) {
+        delete p.pendingNew;
+        delete p.pendingSpirit;
+      }
+  
+      reconcileInventory(sd, baselineStat, ledger);
+      const baseBag = baselineStat.主角?.储物袋 || {};
       const curBag = sd.主角.储物袋;
-      for (const [itemName, reqQty] of Object.entries(ledger.bagConsumed)) {
-        const bQty = Math.max(0, Number(baseBag[itemName]?.数量 || 0));
-        const cQty = Math.max(0, Number(curBag[itemName]?.数量 || 0));
-        const alreadyConsumed = Math.max(0, bQty - cQty);
-        const remConsume = Math.max(0, reqQty - alreadyConsumed);
-        if (remConsume > 0 && curBag[itemName]) {
-          const nextQ = Math.max(0, cQty - remConsume);
-          if (nextQ <= 0) delete curBag[itemName];
-          else curBag[itemName].数量 = nextQ;
-        }
-      }
-
-      // 5.3 采收灵植产出入袋核账
-      for (const [outName, info] of Object.entries(ledger.bagProduced)) {
-        const bQty = Math.max(0, Number(baseBag[outName]?.数量 || 0));
-        const cQty = Math.max(0, Number(curBag[outName]?.数量 || 0));
-        const alreadyAdded = Math.max(0, cQty - bQty);
-        const remAdd = Math.max(0, info.qty - alreadyAdded);
-        if (remAdd > 0) {
-          addBagItem(sd, outName, remAdd, info.desc);
-        }
-      }
 
       // 5.4 炼丹开炉：次数、熟练度与满 100 自动晋升阶级并清零
       if (ledger.alchemyBrews.length > 0) {
@@ -916,10 +1138,11 @@ export async function settleTurnIfNeeded(force = false) {
         if (!tierChangedByAi && !profChangedByAi) {
           for (const b of ledger.alchemyBrews) {
             const pillAdded = Number(curBag[b.pillName]?.数量 || 0) > Number(baseBag[b.pillName]?.数量 || 0);
-            const estGain = pillAdded || (Number(b.successRate) || 0) >= 55 ? 25 : 4;
+            const estGain = pillAdded || craftRate(b) >= 55 ? 25 : 4;
             addProf += estGain;
           }
         }
+        if (!tierChangedByAi) addProf += mentorGain(ledger.alchemyBrews,baselineStat);
         const res = advanceCraftSkillObject(curAlch, addProf, missingCount);
         if (res.promoted) craftPromotions.push(`丹道晋升「${res.toTier}」`);
       } else if (Number(sd.主角.炼丹.熟练度 || 0) >= 100) {
@@ -943,10 +1166,11 @@ export async function settleTurnIfNeeded(force = false) {
         if (!tierChangedByAi && !profChangedByAi) {
           for (const fc of ledger.forgeCrafts) {
             const artCreated = Boolean(sd.主角?.器物?.[fc.targetName] && !baselineStat?.主角?.器物?.[fc.targetName]);
-            const estGain = artCreated || (Number(fc.successRate) || 0) >= 55 ? 25 : 4;
+            const estGain = artCreated || craftRate(fc) >= 55 ? 25 : 4;
             addProf += estGain;
           }
         }
+        if (!tierChangedByAi) addProf += mentorGain(ledger.forgeCrafts,baselineStat);
         const res = advanceCraftSkillObject(curForge, addProf, missingCount);
         if (res.promoted) craftPromotions.push(`器道晋升「${res.toTier}」`);
       } else if (Number(sd.主角.炼器.熟练度 || 0) >= 100) {
@@ -957,44 +1181,12 @@ export async function settleTurnIfNeeded(force = false) {
       // 5.6 百艺专精功法熟练度反哺（安全卡 99 待突破）
       for (const [dom, mult] of Object.entries(ledger.gongfaGains)) {
         if (mult > 0) {
-          applyGongfaProficiencyGain(sd, dom, mult);
+          applyGongfaProficiencyGain(sd, dom, mult, state);
         }
       }
 
-      // 5.7 炼丹 / 炼器常驻成功率差值同步（Delta Sync）
+      // 5.7 本轮温养按当前在场状态计算，常驻成功率在关系反哺后同步。
       const postBonuses = computeManorBonuses(state, sd);
-      const baseAlchRaw = Math.max(0, Number(baselineStat?.主角?.炼丹?.成功率 ?? sd.主角.炼丹.成功率 ?? 0));
-      const baseForgeRaw = Math.max(0, Number(baselineStat?.主角?.炼器?.成功率 ?? sd.主角.炼器.成功率 ?? 0));
-      const curAlchRaw = Math.max(0, Number(sd.主角.炼丹.成功率 || 0));
-      const curForgeRaw = Math.max(0, Number(sd.主角.炼器.成功率 || 0));
-
-      const baseIntrinsicAlch = Math.max(0, baseAlchRaw - prevSyncedBuffs.alchemySuccess);
-      const baseIntrinsicForge = Math.max(0, baseForgeRaw - prevSyncedBuffs.forgeSuccess);
-      const expectedTargetAlch = Math.min(99, baseIntrinsicAlch + postBonuses.alchemySuccessBonus);
-      const expectedTargetForge = Math.min(99, baseIntrinsicForge + postBonuses.forgeSuccessBonus);
-
-      let finalAlchRate = expectedTargetAlch;
-      if (curAlchRaw !== baseAlchRaw && curAlchRaw !== expectedTargetAlch) {
-        const storyBump = curAlchRaw - baseAlchRaw;
-        if (storyBump > 0 && storyBump !== postBonuses.alchemySuccessBonus - prevSyncedBuffs.alchemySuccess) {
-          finalAlchRate = Math.min(99, Math.max(0, baseIntrinsicAlch + storyBump + postBonuses.alchemySuccessBonus));
-        }
-      }
-      let finalForgeRate = expectedTargetForge;
-      if (curForgeRaw !== baseForgeRaw && curForgeRaw !== expectedTargetForge) {
-        const storyBump = curForgeRaw - baseForgeRaw;
-        if (storyBump > 0 && storyBump !== postBonuses.forgeSuccessBonus - prevSyncedBuffs.forgeSuccess) {
-          finalForgeRate = Math.min(99, Math.max(0, baseIntrinsicForge + storyBump + postBonuses.forgeSuccessBonus));
-        }
-      }
-
-      sd.主角.炼丹.成功率 = finalAlchRate;
-      sd.主角.炼器.成功率 = finalForgeRate;
-      nextSyncedBuffs = {
-        alchemySuccess: Math.max(0, Math.min(postBonuses.alchemySuccessBonus, finalAlchRate - baseIntrinsicAlch)),
-        forgeSuccess: Math.max(0, Math.min(postBonuses.forgeSuccessBonus, finalForgeRate - baseIntrinsicForge)),
-      };
-
       // 5.8 器物损耗度修复
       if (sd.主角.器物 && typeof sd.主角.器物 === 'object') {
         for (const [artName, item] of Object.entries(sd.主角.器物)) {
@@ -1009,14 +1201,10 @@ export async function settleTurnIfNeeded(force = false) {
         }
       }
 
-      // 5.9 庄园共鸣与洞天心法每轮反哺主角灵力与修为
-      const mpGain = ([0, 0, 5, 10, 18, 30][postBonuses.manorLv] || 0) + (postBonuses.gongfa.active.manor?.values?.heroFeedBonus || 0);
-      const expGain = [0, 0, 0, 2, 4, 8][postBonuses.manorLv] || 0;
-      if (mpGain > 0 && typeof sd.主角.灵力 === 'number') {
-        sd.主角.灵力 = Math.min(100, sd.主角.灵力 + mpGain);
-      }
-      if (expGain > 0 && typeof sd.主角.修为 === 'number') {
-        sd.主角.修为 = Math.min(100, sd.主角.修为 + expGain);
+      // 洞天庶务不等于标准闭关，主角修为完全由原卡判定。
+      for (const [field, gain] of [['灵力',postBonuses.heroMpFeedPerTurn],
+          ['神识',postBonuses.heroSpiritFeedPerTurn]]) {
+        if (typeof sd.主角[field] === 'number' && gain > 0) sd.主角[field] = Math.min(100,sd.主角[field]+gain);
       }
 
       // 5.10 灵宠主动投喂核账 + 驻守每轮成长与亲密反哺
@@ -1045,23 +1233,42 @@ export async function settleTurnIfNeeded(force = false) {
             pet.修为 = Math.min(100, pet.修为 + postBonuses.petTurnGrowth);
           }
           if (postBonuses.petTurnFavor > 0 && typeof pet.亲密度 === 'number') {
-            pet.亲密度 = Math.min(100, pet.亲密度 + postBonuses.petTurnFavor);
+            const key = '宠·' + petName;
+            const accrued = (state.petFavorCredits[key] || 0) + postBonuses.petTurnFavor;
+            const grant = accrued >= 2 ? Math.min(5, Math.floor(accrued)) : 0;
+            pet.亲密度 = Math.min(100, pet.亲密度 + grant);
+            state.petFavorCredits[key] = accrued - grant;
           }
         }
       }
 
-      // 5.11 旧档存量静默补标无损护航与核验归档（不弹提示，防描述被截断或数值误损）
-      if (sentAuditBatch.length > 0) {
-        const auditRes = reconcileLegacyAuditAfterTurn({
-          sentBatch: sentAuditBatch,
-          baselineStat,
-          curStat: sd,
-          legacyTagAudit: state.legacyTagAudit || {},
-          ledger,
-        });
-        nextLegacyTagAudit = auditRes.nextAudit;
-        legacyTaggedCount = auditRes.taggedCount;
-        legacyRepairedDescCount = auditRes.repairedDescCount;
+      finishFeatures(state, sd, appliedOps, {
+        ordinary: postAccess.isOrdinary,
+        passiveHeart: postBonuses.heroHeartFeedPerTurn,
+        msg,
+        commission: eventCommission,
+        standalone: isStandalone,
+        baselineQuests: Object.keys(baselineStat?.机遇 || {}),
+        craftPromotions,
+      });
+      // A bond may have crossed its threshold during this very settlement.
+      const settledBonuses=computeManorBonuses(state,sd);
+      // 指令明确要求常驻加成由仙庄独占写入。兼容旧同步单已将目标值完整写入的情形。
+      for (const [kind, key] of [['炼丹','alchemy'], ['炼器','forge']]) {
+        const field = key + 'Success';
+        const before = Number(baselineStat.主角?.[kind]?.成功率 ?? sd.主角[kind].成功率 ?? 0);
+        const after = Number(sd.主角[kind].成功率 || 0);
+        const old = prevSyncedBuffs[field] || 0;
+        const bonus = settledBonuses[field + 'Bonus'] || 0;
+        const already = after !== before && after === Math.min(99, Math.max(0,before-old)+bonus);
+        const intrinsic = Math.min(99, Math.max(0, (already ? before : after) - old));
+        sd.主角[kind].成功率 = Math.min(99, intrinsic + bonus);
+        nextSyncedBuffs[field] = sd.主角[kind].成功率 - intrinsic;
+      }
+
+      state.turnSerial = (state.turnSerial || 0) + 1;
+      if (!isStandalone) {
+        recordWhispers(state,sd,msg);
       }
 
       for (const [k, v] of Object.entries(curBag)) {
@@ -1070,33 +1277,37 @@ export async function settleTurnIfNeeded(force = false) {
       return true;
     });
 
+    if (!written.ok) return {settled:false, reason:written.reason || '本轮未完成写入，玉简已保留'};
     state.syncedMvuBuffs = nextSyncedBuffs;
-    state.legacyTagAudit = nextLegacyTagAudit;
     state.lastTurnOps = appliedOps;
-    state.pendingOps = [];
-    if (cursor.msgId >= 0) {
-      state.lastSettledMsgId = cursor.msgId;
-      state.lastSettledSwipeId = cursor.swipeId;
-      state.floorSnapshots[String(cursor.msgId)] = extractCompactSnapshot(state);
+    state.pendingOps = deferred;
+    replayByFloor.set(floorKey, {
+      statData: safeClone(baselineStat),
+      profileAuditBatch: safeClone(profileAuditBatch),
+      marketAuditBatch: safeClone(marketAuditBatch),
+      eventCommission: safeClone(eventCommission),
+    });
+    while (replayByFloor.size > 24) replayByFloor.delete(replayByFloor.keys().next().value);
+    if (!isStandalone) {
+      notifyNewEventIfNeeded(state);
     }
-    saveManorState(state);
-    preTurnBaselineCache = null;
-    notifyPromptSync();
+    rememberFloor(state, cursor);
+    save();
 
     return {
       settled: true,
       committedOpsCount: appliedOps.length,
+      appliedOps,
+      needsStandaloneBroker: isStandalone && postAccess.isOpened,
       maturedNow,
       repairedCount,
       craftPromotions,
       legacyTaggedCount,
       legacyRepairedDescCount,
     };
-  })();
-
-  try {
-    return await activeSettlePromise;
-  } finally {
-    activeSettlePromise = null;
-  }
+  };
+  const pending = Promise.resolve().then(run);
+  settling.set(scope, pending);
+  try { return await pending; }
+  finally { settling.delete(scope); }
 }

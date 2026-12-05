@@ -1,6 +1,7 @@
-// 玄天仙庄 v1.6.0 · 殿宇卷首、晋升与陈设
+// 玄天仙庄 v1.7.1 · 殿宇卷首、晋升与陈设
 import {
   HALL_FACILITY_SLOTS,
+  describeFacilitySlotEffect,
   formatTierLabel,
   getBuildingTierInfo,
   getNextBuildingTierInfo,
@@ -11,6 +12,9 @@ import {
   getFacilityUpgradeCost,
   getSlotEffectiveTier,
 } from '../core/manorState.js';
+import { seated } from '../core/hallCompanionEngine.js';
+import { displayedWhisper } from '../core/companionWhisper.js';
+import { resolveEntityPortrait } from './portraitManager.js';
 import { getHallRootBadges } from '../core/spiritRootEngine.js';
 import { GONGFA_DOMAINS } from '../core/gongfaEngine.js';
 import { stripItemTag } from '../core/itemTagParser.js';
@@ -38,12 +42,30 @@ export function workHeading(number, title, note = '') {
   return `<header class="mw-heading"><span class="mw-ordinal" aria-hidden="true">${esc(number)}</span><div><h3>${esc(title)}</h3>${note ? `<p>${esc(note)}</p>` : ''}</div></header>`;
 }
 
-export function renderWorkMast(hallId, state, facts = []) {
+export function seatPortrait(stat, person) {
+  const url = person ? resolveEntityPortrait(person.name, stat?.[person.source]?.[person.name] || {}) : '';
+  return `<span class="xy-seat-art" aria-hidden="true">${person ? esc(Array.from(person.name)[0]) : '＋'}${url ? `<img src="${esc(url)}" alt="" loading="lazy" decoding="async">` : ''}</span>`;
+}
+
+function seatButton(hall, state, stat) {
+  if (hall === 'gift') return '';
+  const seat = state.hallCompanions?.[hall];
+  const live = seat && seated(state, stat, hall);
+  const line = live && displayedWhisper(state,stat,hall)?.line;
+  const tag = !live ? '待核对' : live.presence === 'remote' ? '远游留韵' :
+    live.presence === 'paused' ? '调息暂歇' : live.specialty;
+  const title = seat ? [seat.name,tag,live?.effect,line].filter(Boolean).join(' · ') : '邀约一位道侣或友人入驻';
+  return `<button type="button" class="xy-seat" data-seat="${hall}" aria-haspopup="dialog" title="${esc(title)}" aria-label="${HALLS[hall].name}伴修席，${esc(title)}">
+    ${seatPortrait(stat, live || seat)}<span>${esc(seat ? seat.name : '伴修席')}${seat ? `<small data-presence="${esc(live?.presence || 'paused')}">${esc(tag)}</small>` : ''}</span></button>`;
+}
+
+export function renderWorkMast(hallId, state, facts = [], stat = {}) {
   const h = HALLS[hallId],
     lv = state.buildings[hallId];
   const subtitle = hallId === 'gift' ? '临水茶榭' : `Lv.${lv} ${getBuildingTierInfo(hallId, lv).name}`;
   return `<header class="mw-mast">
     <img class="mw-mast-art" src="${esc(getHomeArtUrl(hallId))}" alt="" decoding="async" />
+    ${seatButton(hallId, state, stat)}
     <div class="mw-mast-copy"><span class="mw-kicker"><img src="${esc(getSealIconUrl(hallId))}" alt="" />仙庄五殿 <i></i> 卷${h.chapter}</span>
     <h2>${h.name}</h2><p>${esc(subtitle)} <span>／</span> ${h.line}</p></div>
     ${facts.length ? `<dl class="mw-facts">${facts.map(([name, value]) => `<div><dt>${esc(name)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>` : ''}
@@ -66,13 +88,14 @@ function sources(hallId, bonuses) {
   return `<div class="mw-source-list"><p><b>灵根加持</b><span>${esc(roots)}</span></p><p><b>功法护道</b><span>${esc(art)}</span></p></div>`;
 }
 
-export function renderHallHeroBanner(hallId, state, bonuses, gauges = []) {
+export function renderHallHeroBanner(hallId, state, bonuses, gauges = [], stat = {}) {
   const h = HALLS[hallId],
     lv = state.buildings[hallId] || 1;
   const cur = getBuildingTierInfo(hallId, lv),
     next = getNextBuildingTierInfo(hallId, lv);
   return `<section class="mw-panel mw-estate">
     <div class="mw-panorama"><img class="mw-panorama-art" src="${esc(getHallImageUrl(hallId, lv))}" alt="${h.name} · ${esc(cur.name)}" />
+      ${seatButton(hallId, state, stat)}
       <button type="button" class="mw-zoom" data-open-lightbox="${hallId}:${lv}">赏全图 <span aria-hidden="true">⤢</span></button>
       <div class="mw-estate-title"><span class="mw-kicker"><img src="${esc(getSealIconUrl(hallId))}" alt=""/>${h.name} <i></i> Lv.${lv}</span><h2>${esc(cur.name)}</h2><p>${esc(cur.bonusText)}</p></div>
     </div>
@@ -100,7 +123,7 @@ export function renderHallHeroBanner(hallId, state, bonuses, gauges = []) {
   </section>`;
 }
 
-export function renderFacilityConfigTab(hallId, state, bonuses, gauges = []) {
+export function renderFacilityConfigTab(hallId, state, bonuses, gauges = [], stat = {}) {
   const items = HALL_FACILITY_SLOTS[hallId] || [],
     slots = state.facilities?.[hallId] || {};
   const cards = items
@@ -110,12 +133,13 @@ export function renderFacilityConfigTab(hallId, state, bonuses, gauges = []) {
       const tier = getSlotEffectiveTier(st),
         next = tier < 9 ? tier + 1 : 0,
         key = `${hallId}:${spec.id}`;
+      const slotEffect = describeFacilitySlotEffect(hallId, spec.id, tier);
       return `<article class="mw-slot${eq ? ' mw-slot-set' : ''}">
       <header><span class="mw-kicker">器位 ${String(index + 1).padStart(2, '0')} <i></i> ${esc(spec.slotName)}</span>
       <div class="mw-slot-title"><h4>${esc(eq?.name || spec.defaultName)}</h4><b>${formatTierLabel(tier)}</b></div></header>
       <div class="mw-pips" aria-label="第 ${tier} 阶，共九阶">${Array.from({ length: 9 }, (_, i) => `<i class="${i < tier ? 'on' : ''}" aria-hidden="true"></i>`).join('')}</div>
       <span class="mw-origin">${eq ? `已装原物 · ${eq.source === 'artifact' ? '器物栏' : '储物袋'}${eq.levelText ? ` · ${esc(eq.levelText)}` : ''}` : '殿内预置设施'}</span>
-      <p>${esc(eq ? stripItemTag(eq.desc || '按原物描述生效') : spec.defaultDesc)}</p>
+      <p class="mw-slot-effect">${esc(eq ? `当前实效：${slotEffect.summary}` : `${slotEffect.summary} · ${spec.defaultDesc}`)}</p>
       <footer>${
         eq
           ? `<button class="mw-action mw-action-warn" type="button" data-unequip-fac="${key}">预存卸下</button>`
@@ -127,7 +151,7 @@ export function renderFacilityConfigTab(hallId, state, bonuses, gauges = []) {
       </article>`;
     })
     .join('');
-  return `<div class="mw-book mw-${hallId}">${renderHallHeroBanner(hallId, state, bonuses, gauges)}
+  return `<div class="mw-book mw-${hallId}">${renderHallHeroBanner(hallId, state, bonuses, gauges, stat)}
     <section class="mw-panel mw-panel-body">${workHeading('贰', '镇殿陈设', '预置设施可精炼至九阶，也可装入相合的储物袋或器物栏原物。')}
     <div class="mw-slots">${cards}</div></section></div>`;
 }
