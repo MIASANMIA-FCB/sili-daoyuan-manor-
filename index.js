@@ -1,5 +1,5 @@
 /**
- * 《道渊》玄天仙庄 · 玄玉洞天（拓展与工坊共用入口 v1.9.1）
+ * 《道渊》玄天仙庄 · 玄玉洞天（拓展与工坊共用入口 v1.9.2）
  * - 纯浏览器 ES Modules，无构建步骤，锚定 import.meta.url，完全独立运行
  * - 全量预存待办队列 + 双通道灵机解析（多直连渠道/SSE流式/思考模型兼容） + MVU 异步防抢跑时序锁
  */
@@ -120,7 +120,7 @@ async function mountExtensionSettings(hud) {
       });
     }
 
-    /* ===== v1.9.1 双通道灵机解析与多直连渠道控件绑定 ===== */
+    /* ===== v1.9.2 双通道灵机解析与多直连渠道控件绑定 ===== */
     const modeInline = rootNode.querySelector('#dy-manor-mode-inline');
     const modeStandalone = rootNode.querySelector('#dy-manor-mode-standalone');
     const standaloneBox = rootNode.querySelector('#dy-manor-standalone-box');
@@ -662,6 +662,7 @@ export async function initDaoyuanManorExtension() {
       const msgs = [];
       if (res.committedOpsCount > 0) msgs.push(`${res.committedOpsCount} 项预存已随正文同步`);
       if (res.maturedNow > 0) msgs.push(`${res.maturedNow} 株灵植成熟可采收`);
+      if (res.sparedMaterials?.length) msgs.push(`护材保住${res.sparedMaterials.join('、')}`);
       if (res.craftPromotions?.length) msgs.push(res.craftPromotions.join('、'));
       if (msgs.length) {
         showToast(`玄天仙庄：${msgs.join(' · ')}！`, 'success');
@@ -704,7 +705,7 @@ export async function initDaoyuanManorExtension() {
       syncItemTaggingPrompt();
     },
     onMvuStarted: () => {
-      // v1.9.1 时序防抢跑：MVU 异步模型已启动，立即挂起短兜底定时器，静待 MVU 写库完成
+      // v1.9.2 时序防抢跑：MVU 异步模型已启动，立即挂起短兜底定时器，静待 MVU 写库完成
       mvuUpdating = true;
       clearFallbackTimer();
       clearMvuGuard();
@@ -752,7 +753,7 @@ export async function initDaoyuanManorExtension() {
 
   // 暴露全局 API 供调试或联动查询
   hw.DaoyuanManor = {
-    version: '1.9.1',
+    version: '1.9.2',
     open: () => hud.setOpen(true),
     close: () => hud.setOpen(false),
     refresh: () => hud.render(),

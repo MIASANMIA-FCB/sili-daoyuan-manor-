@@ -491,6 +491,22 @@ export function capturePreTurnBaseline(sent = true) {
   if (!mvu?.stat_data) return null;
   const cursor = getLatestFloorCursor();
   const curState = loadManorState();
+  if (sent && Array.isArray(curState.pendingOps)) {
+    let rolledAny = false;
+    for (const op of curState.pendingOps) {
+      if ((op.type === 'alchemy_brew' || op.type === 'forge_craft') && !op.payload?.fixedRolls) {
+        ensureOpCraftRolls(op, true);
+        rolledAny = true;
+      }
+    }
+    if (rolledAny) {
+      const snap = curState.floorSnapshots?.[String(cursor.msgId)];
+      if (snap && cursor.msgId === curState.lastSettledMsgId && cursor.swipeId === curState.lastSettledSwipeId) {
+        snap.pendingOps = safeClone(curState.pendingOps);
+      }
+      saveManorState(curState);
+    }
+  }
   const projected = projectManorContext(curState, mvu.stat_data);
   const profileAuditBatch = projected.accessMode.isOpened ? collectPendingProfileAuditBatch(projected.state, mvu.stat_data) : [];
   const marketAuditBatch = projected.accessMode.isOpened ? collectPendingMarketAuditBatch(projected.state, mvu.stat_data) : [];
@@ -555,6 +571,7 @@ export function enqueuePendingOp({ type, label, category = 'manor', payload = {}
   if (!projected.accessMode.isOpened && type !== 'open_acquired_manor') return {ok:false, reason:'仙庄尚未开辟'};
   try { bindSupport(op, projected.state, projected.stat); }
   catch (e) { return {ok:false, reason:String(e?.message || e)}; }
+  ensureOpCraftRolls(op, false);
 
   const testState = safeClone(projected.state);
   const testStat = safeClone(projected.stat);
@@ -636,7 +653,162 @@ export function summarizePendingForQuickAdvance(projected = null) {
 }
 
 function craftRate(payload) {
-  return Math.min(99, (Number(payload.successRate) || 0) + (payload.fireBonus || 0));
+  return Math.min(99, Math.max(0, Math.round((Number(payload?.successRate) || 0) + (Number(payload?.fireBonus) || 0))));
+}
+
+function randomD100() {
+  try {
+    if (typeof globalThis.crypto?.getRandomValues === 'function') {
+      const buf = new Uint32Array(1);
+      const limit = Math.floor(0x100000000 / 100) * 100;
+      let v = 0;
+      do {
+        globalThis.crypto.getRandomValues(buf);
+        v = buf[0];
+      } while (v >= limit);
+      return (v % 100) + 1;
+    }
+  } catch {}
+  return Math.floor(Math.random() * 100) + 1;
+}
+
+export function rollCraftFate(type, payload = {}, customRng = null) {
+  const d100 = typeof customRng === 'function' ? customRng : randomD100;
+  const rate = craftRate(payload);
+  const successRoll = Math.max(1, Math.min(100, Math.round(d100())));
+  const successPassed = successRoll <= rate;
+
+  if (type === 'alchemy_brew') {
+    const doublePct = Math.min(95, Math.max(0, Math.round(Number(payload.doublePillChance) || 0)));
+    const qualityPct = Math.max(0, Math.round(Number(payload.qualityPct) || 0));
+    const protectPct = Math.min(90, Math.max(0, Math.round(Number(payload.protectHerbChance) || 0)));
+    const doubleRoll = Math.max(1, Math.min(100, Math.round(d100())));
+    const qualityRoll = Math.max(1, Math.min(100, Math.round(d100())));
+    const protectRoll = Math.max(1, Math.min(100, Math.round(d100())));
+    const pillQty = doublePct > 0 && doubleRoll <= doublePct ? 2 : 1;
+    const extTh = qualityPct > 0 ? Math.min(65, 5 + Math.round(qualityPct * 0.45)) : 5;
+    const highTh = Math.min(95, 28 + Math.round(qualityPct * 0.72));
+    const midTh = Math.min(100, highTh + 40);
+    const qualityLabel =
+      qualityRoll <= extTh
+        ? '极品·凝生丹纹'
+        : qualityRoll <= highTh
+          ? '上品'
+          : qualityRoll <= midTh
+            ? '中品'
+            : '下品';
+    const protectTriggered = protectPct > 0 && protectRoll <= protectPct;
+    return {
+      rate,
+      successRoll,
+      successPassed,
+      doublePct,
+      doubleRoll,
+      pillQty,
+      qualityPct,
+      qualityRoll,
+      qualityLabel,
+      protectPct,
+      protectRoll,
+      protectTriggered,
+    };
+  }
+
+  const protectPct = Math.min(90, Math.max(0, Math.round(Number(payload.protectMatChance) || 0)));
+  const qualityRoll = Math.max(1, Math.min(100, Math.round(d100())));
+  const protectRoll = Math.max(1, Math.min(100, Math.round(d100())));
+  const qualityBonus = Math.max(0, Math.round((rate - 30) * 0.6));
+  const extTh = Math.min(55, 5 + Math.round(qualityBonus * 0.45));
+  const highTh = Math.min(92, 28 + Math.round(qualityBonus * 0.7));
+  const qualityLabel =
+    qualityRoll <= extTh ? '极品' : qualityRoll <= highTh ? '上品' : qualityRoll <= 90 ? '中品' : '下品';
+  const protectTriggered = protectPct > 0 && protectRoll <= protectPct;
+  return {
+    rate,
+    successRoll,
+    successPassed,
+    qualityRoll,
+    qualityLabel,
+    protectPct,
+    protectRoll,
+    protectTriggered,
+  };
+}
+
+function ensureOpCraftRolls(op, forceRefresh = false) {
+  if (!op || (op.type !== 'alchemy_brew' && op.type !== 'forge_craft')) return null;
+  const p = op.payload || (op.payload = {});
+  if (p.fixedRolls && p.craftRolls) return p.craftRolls;
+  if (!p.craftRolls || forceRefresh || p.craftRolls.rate !== craftRate(p)) {
+    p.craftRolls = rollCraftFate(op.type, p);
+  }
+  return p.craftRolls;
+}
+
+function extractReplyBody(msg) {
+  if (!msg || typeof msg !== 'object') return '';
+  return String(msg.swipes?.[msg.swipe_id ?? 0] ?? msg.mes ?? '');
+}
+
+function didMvuMutateTurn(baselineStat, sd, matsUsed = []) {
+  if (String(sd?.世界?.当前时间 || '') !== String(baselineStat?.世界?.当前时间 || '')) return true;
+  const baseBag = baselineStat?.主角?.储物袋 || {};
+  const curBag = sd?.主角?.储物袋 || {};
+  for (const m of matsUsed) {
+    if (Number(curBag[m]?.数量 || 0) !== Number(baseBag[m]?.数量 || 0)) return true;
+  }
+  return false;
+}
+
+function didAlchemySucceed(brew, baselineStat, sd, msg) {
+  const baseBag = baselineStat?.主角?.储物袋 || {};
+  const curBag = sd?.主角?.储物袋 || {};
+  const pName = String(brew?.pillName || '').trim();
+  if (pName) {
+    for (const [k, v] of Object.entries(curBag)) {
+      if (k === pName || k.includes(pName)) {
+        if (Number(v?.数量 || 0) > Number(baseBag[k]?.数量 || 0)) return true;
+      }
+    }
+  }
+  const body = extractReplyBody(msg);
+  if (/炸炉|成灰|焦黑|炼制失败|炼丹失败|功亏一篑|反噬|尽毁|未成/.test(body)) return false;
+  if (/丹成|成丹|出炉/.test(body) && !/未成|未能|失败/.test(body)) return true;
+  if (didMvuMutateTurn(baselineStat, sd, brew?.matsUsed)) {
+    return false;
+  }
+  if (brew?.fixedRolls && brew?.craftRolls) {
+    return Boolean(brew.craftRolls.successPassed);
+  }
+  return craftRate(brew) >= 55;
+}
+
+function didForgeSucceed(fc, baselineStat, sd, msg) {
+  const baseGear = baselineStat?.主角?.器物 || {};
+  const curGear = sd?.主角?.器物 || {};
+  const baseBag = baselineStat?.主角?.储物袋 || {};
+  const curBag = sd?.主角?.储物袋 || {};
+  const tName = String(fc?.targetName || '').trim();
+  if (tName) {
+    for (const k of Object.keys(curGear)) {
+      if ((k === tName || k.includes(tName)) && !baseGear[k]) return true;
+    }
+    for (const [k, v] of Object.entries(curBag)) {
+      if (k === tName || k.includes(tName)) {
+        if (Number(v?.数量 || 0) > Number(baseBag[k]?.数量 || 0)) return true;
+      }
+    }
+  }
+  const body = extractReplyBody(msg);
+  if (/炸炉|碎裂|成灰|崩裂|锻造失败|炼器失败|功亏一篑|反噬|尽毁|未成/.test(body)) return false;
+  if (/器成|成器|出炉|锻成/.test(body) && !/未成|未能|失败/.test(body)) return true;
+  if (didMvuMutateTurn(baselineStat, sd, fc?.matsUsed)) {
+    return false;
+  }
+  if (fc?.fixedRolls && fc?.craftRolls) {
+    return Boolean(fc.craftRolls.successPassed);
+  }
+  return craftRate(fc) >= 55;
 }
 // The craft order owns the lesson even if the player changes seats later in the same queue.
 // Ordinary proficiency is written by the card or estimated below. A completed promotion resets both.
@@ -667,14 +839,75 @@ export function buildTurnSyncPrompt(projected = null, options = {}) {
       case 'open_acquired_manor':
         prose.push('【芥子辟界】取灵石购置并炼化芥子道胚，初辟随身洞府，诸殿初具雏形。');
         break;
-      case 'alchemy_brew':
-        prose.push('【开炉炼丹】在' + (p.hallTierName || '丹房') + '催动' + (p.cauldronDesc || '丹炉') + '与' + (p.fireDesc || '炉火') + gf + '，投入' + mats + '炼制' + (p.tier ? formatTierLabel(p.tier) : '') + p.pillName + '。');
-        ledger.push('炼丹按本炉成功率 ' + rate + '% 判定（已含本炉火脉加成），丹纹加成 ' + (p.qualityPct || 0) + '%，双丹 ' + (p.doublePillChance || 0) + '%，护主药 ' + (p.protectHerbChance || 0) + '%。成丹写入主角.储物袋，标清丹名、品级、粒数和实物单位。');
+      case 'alchemy_brew': {
+        const rolls = ensureOpCraftRolls(op, false);
+        const primaryHerb = p.matsUsed?.[0] || '主药';
+        const protVetoNote =
+          rolls.protectPct > 0
+            ? rolls.protectTriggered
+              ? `护药骰 ${rolls.protectRoll}/100 ≤ 护药率 ${rolls.protectPct}% 生效，保住 1 份「${primaryHerb}」免毁`
+              : `护药骰 ${rolls.protectRoll}/100 > 护药率 ${rolls.protectPct}% 未触发，耗材全损`
+            : '无护药加成，耗材全损';
+        prose.push(
+          '【开炉炼丹】在' +
+            (p.hallTierName || '丹房') +
+            '催动' +
+            (p.cauldronDesc || '丹炉') +
+            '与' +
+            (p.fireDesc || '炉火') +
+            gf +
+            '，投入' +
+            mats +
+            '尝试开炉炼制' +
+            (p.tier ? formatTierLabel(p.tier) : '') +
+            p.pillName +
+            '。',
+        );
+        if (rolls.successPassed) {
+          ledger.push(
+            `【天道百艺随机检定（遵词条22与239）】先经 <logic_check> 衡平审查核验主角当前丹道阶级、灵力神识状态与环境：若属严重越阶强炼或灵力枯竭，由天道一票否决判炸炉反噬（${protVetoNote}）；仅在衡平核验通过时，严格按本炉天道真随机签点结算——成败骰 ${rolls.successRoll}/100（本炉成功率 ${rate}%，检定【成丹】）、双丹骰 ${rolls.doubleRoll}/100（双丹率 ${rolls.doublePct}%，产出【${rolls.pillQty}粒】）、品相骰 ${rolls.qualityRoll}/100（丹纹加成 +${rolls.qualityPct}%，成色【${rolls.qualityLabel}】）。成丹写入主角.储物袋，标清丹名、品级、粒数和实物单位。`,
+          );
+        } else {
+          ledger.push(
+            `【天道百艺随机检定（遵词条22与239）】本炉天道真随机签点已落定——成败骰 ${rolls.successRoll}/100（高于本炉成功率 ${rate}%，火候失控判定【炸炉失败】，严禁放水判成！）；${protVetoNote}（耗材核销与护药免扣由仙庄收尾对账执行）。正文中请如实演绎炉火失控功亏一篑之险况，切勿往储物袋写入成丹。`,
+          );
+        }
         break;
-      case 'forge_craft':
-        prose.push('【开炉炼器】在' + (p.hallTierName || '器房') + '借' + (p.anvilDesc || '锻台') + '和' + (p.flameDesc || '炉火') + gf + '，以' + mats + '炼制' + p.targetName + '。');
-        ledger.push('炼器按本炉成功率 ' + rate + '% 判定（已含本炉火脉加成），护主材 ' + (p.protectMatChance || 0) + '%。成器按原卡写入主角.器物，含等级、类型、损耗度、状态和描述。');
+      }
+      case 'forge_craft': {
+        const rolls = ensureOpCraftRolls(op, false);
+        const primaryMat = p.matsUsed?.[0] || '主材';
+        const protVetoNote =
+          rolls.protectPct > 0
+            ? rolls.protectTriggered
+              ? `护材骰 ${rolls.protectRoll}/100 ≤ 护材率 ${rolls.protectPct}% 生效，保住 1 份「${primaryMat}」免毁`
+              : `护材骰 ${rolls.protectRoll}/100 > 护材率 ${rolls.protectPct}% 未触发，灵材全损`
+            : '无护材加成，灵材全损';
+        prose.push(
+          '【开炉炼器】在' +
+            (p.hallTierName || '器房') +
+            '借' +
+            (p.anvilDesc || '锻台') +
+            '和' +
+            (p.flameDesc || '炉火') +
+            gf +
+            '，以' +
+            mats +
+            '尝试开炉锻造' +
+            p.targetName +
+            '。',
+        );
+        if (rolls.successPassed) {
+          ledger.push(
+            `【天道百艺随机检定（遵词条22与239）】先经 <logic_check> 衡平审查核验主角当前炼器阶级、灵力神识状态与环境：若属严重越阶强锻或灵力枯竭，由天道一票否决判炸炉损材（${protVetoNote}）；仅在衡平核验通过时，严格按本炉天道真随机签点结算——成败骰 ${rolls.successRoll}/100（本炉成功率 ${rate}%，检定【成器】）、品相骰 ${rolls.qualityRoll}/100（成色倾向【${rolls.qualityLabel}】）。成器按原卡写入主角.器物，含等级、类型、损耗度、状态和描述。`,
+          );
+        } else {
+          ledger.push(
+            `【天道百艺随机检定（遵词条22与239）】本炉天道真随机签点已落定——成败骰 ${rolls.successRoll}/100（高于本炉成功率 ${rate}%，器胚崩裂判定【锻造失败】，严禁放水判成！）；${protVetoNote}（灵材核销与护材免扣由仙庄收尾对账执行）。正文中请如实演绎器胚损毁之景，切勿往主角.器物写入新器物。`,
+          );
+        }
         break;
+      }
       case 'send_gift': {
         const source = String(p.recKey || '').split(':')[0];
         const field = source === '道侣' ? '亲密' : source === '灵宠' ? '亲密度' : '好感';
@@ -763,6 +996,7 @@ function summarizeDeterministicLedger(ops, bonuses) {
     payouts: [],
     gearConsumed: [],
     bagConsumed: {},
+    bagProtected: {},
     bagProduced: {},
     alchemyBrews: [],
     forgeCrafts: [],
@@ -876,14 +1110,26 @@ function reconcileInventory(sd, before, ledger) {
   if (!paid) pay(sd);
   if (!credited) receive(sd);
 
-  const names = new Set([...Object.keys(ledger.bagConsumed), ...Object.keys(ledger.bagProduced)]);
+  const names = new Set([
+    ...Object.keys(ledger.bagConsumed),
+    ...Object.keys(ledger.bagProduced),
+    ...Object.keys(ledger.bagProtected || {}),
+  ]);
   for (const name of names) {
     const spent = ledger.bagConsumed[name] || 0;
     const gain = ledger.bagProduced[name]?.qty || 0;
+    const prot = ledger.bagProtected?.[name] || 0;
     const observed = Number(bag[name]?.数量 || 0) - Number(oldBag[name]?.数量 || 0);
+    const expectedNet = gain - spent;
+    if (observed === expectedNet) continue;
+    // 若触发护药/护材保住了主材，而原卡 MVU 误按全损多扣了该主材，自动补回护住的份数
+    if (prot > 0 && observed < expectedNet) {
+      const refund = Math.min(prot, expectedNet - observed);
+      if (refund > 0) addBagItem(sd, name, refund, oldBag[name]?.描述);
+      continue;
+    }
     // 同轮可先采收再使用，只补未入账部分，保留其他剧情产出。
-    let net = gain - spent;
-    if (observed === net) continue;
+    let net = expectedNet;
     if (observed < 0 && spent) net += Math.min(spent, -observed);
     if (observed > 0 && gain) net -= Math.min(gain, observed);
     if (net < 0 && !deductBagItem(sd, name, -net)) throw new Error('「' + name + '」数量发生变化，请核对原物');
@@ -1073,6 +1319,7 @@ export async function settleTurnIfNeeded(force = false) {
     const prevSyncedBuffs = safeClone(state.syncedMvuBuffs || { alchemySuccess: 0, forgeSuccess: 0 });
     let nextSyncedBuffs = safeClone(prevSyncedBuffs);
     const craftPromotions = [];
+    const sparedMaterials = [];
     let repairedCount = 0;
     const legacyTaggedCount = 0;
     const legacyRepairedDescCount = 0;
@@ -1118,8 +1365,35 @@ export async function settleTurnIfNeeded(force = false) {
         delete p.pendingSpirit;
       }
   
+      // 5.3b 对账前核定每炉成败与护药/护材免扣（成丹/成器100%尊重天道衡平与随机签落盘，失败且护药骰命中时真实豁免 1 份主材）
+      const alchemyOutcomes = ledger.alchemyBrews.map((b) => {
+        const ok = didAlchemySucceed(b, baselineStat, sd, msg);
+        if (!ok && b.craftRolls?.protectTriggered && b.matsUsed?.length) {
+          const saved = b.matsUsed[0];
+          if ((ledger.bagConsumed[saved] || 0) > 0) {
+            ledger.bagConsumed[saved] -= 1;
+            if (ledger.bagConsumed[saved] <= 0) delete ledger.bagConsumed[saved];
+            ledger.bagProtected[saved] = (ledger.bagProtected[saved] || 0) + 1;
+            sparedMaterials.push(`${saved}×1`);
+          }
+        }
+        return ok;
+      });
+      const forgeOutcomes = ledger.forgeCrafts.map((fc) => {
+        const ok = didForgeSucceed(fc, baselineStat, sd, msg);
+        if (!ok && fc.craftRolls?.protectTriggered && fc.matsUsed?.length) {
+          const saved = fc.matsUsed[0];
+          if ((ledger.bagConsumed[saved] || 0) > 0) {
+            ledger.bagConsumed[saved] -= 1;
+            if (ledger.bagConsumed[saved] <= 0) delete ledger.bagConsumed[saved];
+            ledger.bagProtected[saved] = (ledger.bagProtected[saved] || 0) + 1;
+            sparedMaterials.push(`${saved}×1`);
+          }
+        }
+        return ok;
+      });
+
       reconcileInventory(sd, baselineStat, ledger);
-      const baseBag = baselineStat.主角?.储物袋 || {};
       const curBag = sd.主角.储物袋;
 
       // 5.4 炼丹开炉：次数、熟练度与满 100 自动晋升阶级并清零
@@ -1136,10 +1410,8 @@ export async function settleTurnIfNeeded(force = false) {
 
         let addProf = 0;
         if (!tierChangedByAi && !profChangedByAi) {
-          for (const b of ledger.alchemyBrews) {
-            const pillAdded = Number(curBag[b.pillName]?.数量 || 0) > Number(baseBag[b.pillName]?.数量 || 0);
-            const estGain = pillAdded || craftRate(b) >= 55 ? 25 : 4;
-            addProf += estGain;
+          for (let i = 0; i < ledger.alchemyBrews.length; i++) {
+            addProf += alchemyOutcomes[i] ? 25 : 4;
           }
         }
         if (!tierChangedByAi) addProf += mentorGain(ledger.alchemyBrews,baselineStat);
@@ -1164,10 +1436,8 @@ export async function settleTurnIfNeeded(force = false) {
 
         let addProf = 0;
         if (!tierChangedByAi && !profChangedByAi) {
-          for (const fc of ledger.forgeCrafts) {
-            const artCreated = Boolean(sd.主角?.器物?.[fc.targetName] && !baselineStat?.主角?.器物?.[fc.targetName]);
-            const estGain = artCreated || craftRate(fc) >= 55 ? 25 : 4;
-            addProf += estGain;
+          for (let i = 0; i < ledger.forgeCrafts.length; i++) {
+            addProf += forgeOutcomes[i] ? 25 : 4;
           }
         }
         if (!tierChangedByAi) addProf += mentorGain(ledger.forgeCrafts,baselineStat);
@@ -1301,6 +1571,7 @@ export async function settleTurnIfNeeded(force = false) {
       needsStandaloneBroker: isStandalone && postAccess.isOpened,
       maturedNow,
       repairedCount,
+      sparedMaterials,
       craftPromotions,
       legacyTaggedCount,
       legacyRepairedDescCount,
