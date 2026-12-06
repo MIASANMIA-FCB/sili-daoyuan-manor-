@@ -62,7 +62,7 @@ export function slotted(state, name) {
 export function usableBag(state, stat) {
   return Object.entries(stat?.主角?.储物袋 || {}).filter(
     ([name, it]) =>
-      Number.isSafeInteger(+it?.数量) &&
+      Number.isFinite(+it?.数量) &&
       +it.数量 > 0 &&
       !slotted(state, name) &&
       !/令牌|任务物品|身份凭证|不可消耗|不可赠送|已失效|废丹/.test(name + ' ' + (it.描述 || '')) &&

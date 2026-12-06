@@ -667,10 +667,29 @@ export function parseManorProfileFromMessage(message) {
       const tag = normalizeProfileTag(val.tag);
       if (!tag) continue;
       const note = normalizeProfileNote(val.note);
-      result[name] = { halls, tag, ...(note ? { note } : {}) };
+      const rawNotes = val.notes && typeof val.notes === 'object' && !Array.isArray(val.notes) ? val.notes : null;
+      const hallAlias = { field: '灵药园', alchemy: '炼丹房', forge: '炼器房', pets: '灵宠房' };
+      const notes = {};
+      if (rawNotes) {
+        for (const h of PROFILE_HALLS) {
+          const hn = normalizeProfileNote(rawNotes[h] ?? rawNotes[hallAlias[h]]);
+          if (hn) notes[h] = hn;
+        }
+      }
+      result[name] = {
+        halls,
+        tag,
+        ...(Object.keys(notes).length ? { notes } : {}),
+        ...(note ? { note } : {}),
+      };
     }
   }
   return result;
+}
+
+export function hasCompleteHallNotes(notes) {
+  if (!notes || typeof notes !== 'object') return false;
+  return PROFILE_HALLS.every((h) => typeof notes[h] === 'string' && notes[h].trim().length >= 8);
 }
 function buildAuditSummary(state, stat, name) {
   const { source, row, spouse, person, jade } = localRecord(stat, name);
@@ -718,15 +737,25 @@ export function collectPendingProfileAuditBatch(state, stat) {
     const ai = saved.aiProfile;
     const needsFirst = !isValidAiProfile(ai);
     const needsRealmReaudit = !needsFirst && curRank > 0 && ai.auditedRank !== curRank;
-    if (!needsFirst && !needsRealmReaudit) continue;
+    const needsNotesUpgrade =
+      !needsFirst && !needsRealmReaudit && Boolean(ai?.note) && !hasCompleteHallNotes(ai?.notes);
+    if (!needsFirst && !needsRealmReaudit && !needsNotesUpgrade) continue;
+    const attemptPhase = needsNotesUpgrade ? `${curRank}:notes4` : String(curRank);
     const attempts = saved.profileAuditAttempts;
-    if (attempts && attempts.rank === curRank && (Number(attempts.count) || 0) >= MAX_PROFILE_AUDIT_ATTEMPTS)
+    if (
+      attempts &&
+      String(attempts.phase ?? attempts.rank) === attemptPhase &&
+      (Number(attempts.count) || 0) >= MAX_PROFILE_AUDIT_ATTEMPTS
+    ) {
       continue;
+    }
     const baseTier = curRank >= 10 ? 9 : curRank > 0 ? Math.min(8, curRank) : 0;
     batch.push({
       name,
       realm: prof.who.realm,
       rank: curRank,
+      attemptPhase,
+      needsNotesUpgrade,
       baseTier,
       presence,
       source: prof.who.source,
@@ -742,14 +771,23 @@ export function buildProfileAuditPrompt(state, stat, batch = null) {
   const shape = Object.fromEntries(
     list.map((item) => [
       item.name,
-      { halls: { field: 'B', alchemy: 'B', forge: 'B', pets: 'B' }, tag: '四至十四字古风判词', note: '十八至四十字未入席专属识人评语' },
+      {
+        halls: { field: 'B', alchemy: 'B', forge: 'B', pets: 'B' },
+        tag: '四至十四字古风判词',
+        notes: {
+          field: '十六至三十四字灵药园未入席专属识人评语',
+          alchemy: '十六至三十四字炼丹房未入席专属识人评语',
+          forge: '十六至三十四字炼器房未入席专属识人评语',
+          pets: '十六至三十四字灵宠房未入席专属识人评语',
+        },
+      },
     ]),
   );
   return [
     '【洞天识鉴 · 伴修百艺静默终审】仅供面板后台定阶，正文、对白及心声严禁提及审定、定阶、品阶码或任何数值；严禁在 <JSONPatch> 中修改道侣.背景、人物.描述或新增仙庄字段。',
     '逐人依据下列真实设定（勿轻信挂名虚衔或市井传闻），为四殿分别评定唯一代码：field（灵植/药理医道）、alchemy（炼丹）、forge（炼器/铸剑/炼灵/机关阵器）、pets（御兽/虫群/妖族统御）。',
     '定阶规则："S1"～"S9" 表示确属该殿专职百艺宗匠（设定明载几阶直取该阶；未载品阶按境界基准阶：炼气1/筑基2/金丹3/元婴4/化神5/炼虚6/合体7/大乘渡劫8/仙界五境9，本人执掌宗主或峰主或身怀绝世逆天天赋圣体可加一阶，仅系亲传弟子无绝世天赋不得虚加，兼修学徒减一阶；隐世大能按真实隐匿造诣定阶；挂名虚职、不通此道、逢炼必炸者严禁判S，一律判"B"或仅灵根相合判"A"）；"A" 表示非专职但灵根/神通/剑意/阵法/妖脉相生契合；"B" 表示纯战或无关体系静心相伴。',
-    'tag 写 4～14 字古风识鉴短签（概括真实底蕴，禁阿拉伯数字、百分比、<> 及正负号）；note 写 18～42 字未入席专属识人评语（结合其真实身世、功法或灵根点出若邀入殿可助何事，严禁写成已经在殿内干活的动作，禁数字与百分比）。',
+    'tag 写 4～14 字古风识鉴短签（概括真实底蕴，禁阿拉伯数字、百分比、<> 及正负号）；notes 按 field/alchemy/forge/pets 四殿分别写 16～34 字未入席专属识人评语（将该角色真实身世、功法、灵根或性情分别与【灵药园草木润养 / 炼丹房炉火守关 / 炼器房淬器铭纹 / 灵宠房豢兽安灵】结合，四殿切入点与措辞须各不相同，严禁四殿雷同复读，严禁写成已经在殿内干活的动作，禁数字与百分比）。',
     ...list.map(
       (x) =>
         `- ${x.name}（${x.realm}${x.baseTier ? '，境界基准' + CN_DIGITS[x.baseTier] + '阶' : ''}）：${x.summary}`,
@@ -760,19 +798,25 @@ export function buildProfileAuditPrompt(state, stat, batch = null) {
 }
 export function recordProfiles(state, stat, message, attemptedBatch = []) {
   const incoming = parseManorProfileFromMessage(message);
+  const attemptedByName = new Map((attemptedBatch || []).filter((x) => x?.name).map((x) => [x.name, x]));
   let changed = false;
   for (const item of attemptedBatch || []) {
     const name = item?.name;
-    if (!name || incoming[name]) continue;
+    if (!name) continue;
+    const got = incoming[name];
+    // 若本次专门为了补齐四殿 notes 而发起升级重审，但模型仍未给出完整 notes，计入防死循环尝试次数
+    const upgradeMissed = Boolean(item.needsNotesUpgrade && (!got || !hasCompleteHallNotes(got.notes)));
+    if (got && !upgradeMissed) continue;
     const old = own(state.companionProfiles, name) || {};
     const prev = old.profileAuditAttempts;
     const rank = Number.isInteger(item.rank) ? item.rank : 0;
+    const phase = String(item.attemptPhase ?? rank);
     const count =
-      prev && prev.rank === rank
+      prev && String(prev.phase ?? prev.rank) === phase
         ? Math.min(MAX_PROFILE_AUDIT_ATTEMPTS, (Number(prev.count) || 0) + 1)
         : 1;
-    if (!prev || prev.rank !== rank || prev.count !== count) {
-      saveProfile(state, name, { ...old, profileAuditAttempts: { rank, count } });
+    if (!prev || String(prev.phase ?? prev.rank) !== phase || prev.count !== count) {
+      saveProfile(state, name, { ...old, profileAuditAttempts: { rank, phase, count } });
       changed = true;
     }
   }
@@ -782,14 +826,23 @@ export function recordProfiles(state, stat, message, attemptedBatch = []) {
     const curRank = rankOf(prof.who.realm);
     const old = own(state.companionProfiles, name) || {};
     const prev = old.aiProfile;
-    const nextNote = audited.note || (prev?.auditedRank === curRank ? prev?.note || '' : '');
+    const sameRankPrev = prev?.auditedRank === curRank ? prev : null;
+    const mergedNotes = {
+      ...(sameRankPrev?.notes || {}),
+      ...(audited.notes || {}),
+    };
+    const hasNotes = Object.keys(mergedNotes).length > 0;
+    const nextNote = audited.note || (sameRankPrev?.note || '');
     const same =
       prev &&
       prev.auditedRank === curRank &&
       prev.tag === audited.tag &&
       (prev.note || '') === nextNote &&
+      JSON.stringify(prev.notes || {}) === JSON.stringify(mergedNotes) &&
       JSON.stringify(prev.halls) === JSON.stringify(audited.halls);
-    if (same && !old.profileAuditAttempts) continue;
+    const batchItem = attemptedByName.get(name);
+    const keepUpgradeCounter = Boolean(batchItem?.needsNotesUpgrade && !hasCompleteHallNotes(mergedNotes));
+    if (same && (!old.profileAuditAttempts || keepUpgradeCounter)) continue;
     const next = {
       ...old,
       aiProfile: same
@@ -798,11 +851,14 @@ export function recordProfiles(state, stat, message, attemptedBatch = []) {
             auditedRank: curRank,
             halls: audited.halls,
             tag: audited.tag,
+            ...(hasNotes ? { notes: mergedNotes } : {}),
             ...(nextNote ? { note: nextNote } : {}),
             updatedAt: Date.now(),
           },
     };
-    delete next.profileAuditAttempts;
+    if (!keepUpgradeCounter) {
+      delete next.profileAuditAttempts;
+    }
     saveProfile(state, name, next);
     changed = true;
   }

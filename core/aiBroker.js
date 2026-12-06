@@ -10,9 +10,7 @@ import {
   getHostWindow,
   getLatestFloorCursor,
   getSTContext,
-  getSTConnectionService,
   getStateStorageKey,
-  listSTConnectionProfiles,
   loadSettings,
   readCurrentMvuData,
   readLatestMvuData,
@@ -725,28 +723,6 @@ export async function callBrokerApi(messages, settingsInput = null, options = {}
   const maxTokens = Number(options.maxTokens) || 4096;
   const isProbe = Boolean(options.isProbe);
   const useStream = settings.apiStream !== false;
-
-  if (settings.apiSource === 'st_profile') {
-    const profiles = listSTConnectionProfiles();
-    const target = profiles.find((p) => p.id === settings.stProfileId || p.name === settings.stProfileId);
-    if (!target) throw new Error('未选择有效的酒馆连接预设（Connection Profile）');
-    const svc = getSTConnectionService();
-    if (!svc || typeof svc.sendRequest !== 'function') {
-      throw new Error('当前酒馆未提供 ConnectionManagerRequestService，请改用直连模式');
-    }
-    const rawResp = await svc.sendRequest(
-      target.id,
-      messages,
-      maxTokens,
-      { stream: false, extractData: true, includePreset: false, includeInstruct: false },
-      { temperature },
-    );
-    const { content, reasoning } = extractTextAndReasoning(rawResp);
-    const text = content.trim();
-    if (text) return text;
-    if (isProbe && reasoning.trim()) return '[思考链连通正常]';
-    throw new Error('酒馆连接预设返回空内容');
-  }
 
   const url = normalizeChatUrl(settings.apiUrl);
   if (!url) throw new Error('未填写独立 API 接口地址');

@@ -1,5 +1,5 @@
 /**
- * 《道渊》玄天仙庄 · 玄玉洞天（拓展与工坊共用入口 v1.9.2）
+ * 《道渊》玄天仙庄 · 玄玉洞天（拓展与工坊共用入口 v1.9.8）
  * - 纯浏览器 ES Modules，无构建步骤，锚定 import.meta.url，完全独立运行
  * - 全量预存待办队列 + 双通道灵机解析（多直连渠道/SSE流式/思考模型兼容） + MVU 异步防抢跑时序锁
  */
@@ -11,6 +11,7 @@ import {
 } from './core/manorState.js';
 import {
   capturePreTurnBaseline,
+  preparePendingForReroll,
   clearAllPendingOps,
   projectManorContext,
   refreshCompanionFloor,
@@ -35,8 +36,8 @@ import {
 import {
   getHostDocument,
   getHostWindow,
+  getLatestFloorCursor,
   getSTContext,
-  listSTConnectionProfiles,
   loadSettings,
   saveSettings,
   showToast,
@@ -51,7 +52,7 @@ const SETTINGS_STYLE_ID = 'dy-manor-ext-settings-style';
 
 function ensureExternalSettingsStyle(doc) {
   if (!doc?.head) return;
-  const href = `${EXTENSION_BASE_URL}style.css`;
+  const href = `${EXTENSION_BASE_URL}style.css?v=1.9.8`;
   const existing =
     doc.getElementById(SETTINGS_STYLE_ID) ||
     [...doc.head.querySelectorAll('link[rel="stylesheet"]')].find((el) => {
@@ -70,11 +71,12 @@ async function mountExtensionSettings(hud) {
   const doc = getHostDocument();
   const container = doc.getElementById('extensions_settings2') || doc.getElementById('extensions_settings');
   if (!container) return null;
+  doc.getElementById(SETTINGS_STYLE_ID)?.remove();
   ensureExternalSettingsStyle(doc);
-  if (doc.getElementById('dy-manor-ext-settings-root')) return null;
+  doc.getElementById('dy-manor-ext-settings-root')?.remove();
 
   try {
-    const res = await fetch(`${EXTENSION_BASE_URL}settings.html`);
+    const res = await fetch(`${EXTENSION_BASE_URL}settings.html?v=1.9.8`, { cache: 'no-store' });
     if (!res.ok) return null;
     const html = await res.text();
     const wrapper = doc.createElement('div');
@@ -120,14 +122,10 @@ async function mountExtensionSettings(hud) {
       });
     }
 
-    /* ===== v1.9.2 双通道灵机解析与多直连渠道控件绑定 ===== */
+    /* ===== v1.9.8 双通道灵机解析与多直连渠道控件绑定 ===== */
     const modeInline = rootNode.querySelector('#dy-manor-mode-inline');
     const modeStandalone = rootNode.querySelector('#dy-manor-mode-standalone');
     const standaloneBox = rootNode.querySelector('#dy-manor-standalone-box');
-    const sourceDirect = rootNode.querySelector('#dy-manor-source-direct');
-    const sourceProfile = rootNode.querySelector('#dy-manor-source-st-profile');
-    const directPanel = rootNode.querySelector('#dy-manor-direct-panel');
-    const profilePanel = rootNode.querySelector('#dy-manor-st-profile-panel');
 
     const endpointSelect = rootNode.querySelector('#dy-manor-endpoint-select');
     const endpointNameInput = rootNode.querySelector('#dy-manor-endpoint-name');
@@ -145,9 +143,6 @@ async function mountExtensionSettings(hud) {
     const delEndpointBtn = rootNode.querySelector('#dy-manor-del-endpoint-btn');
     const testApiBtn = rootNode.querySelector('#dy-manor-test-api-btn');
 
-    const profileSelect = rootNode.querySelector('#dy-manor-st-profile-select');
-    const refreshProfilesBtn = rootNode.querySelector('#dy-manor-refresh-profiles-btn');
-    const testProfileBtn = rootNode.querySelector('#dy-manor-test-st-profile-btn');
 
     const presetSelect = rootNode.querySelector('#dy-manor-preset-select');
     const presetImportBtn = rootNode.querySelector('#dy-manor-preset-import-btn');
@@ -241,36 +236,6 @@ async function mountExtensionSettings(hud) {
       if (modeStandalone) modeStandalone.checked = isStand;
       if (standaloneBox) standaloneBox.hidden = !isStand;
 
-      const useProfile = cur.apiSource === 'st_profile';
-      if (sourceDirect) sourceDirect.checked = !useProfile;
-      if (sourceProfile) sourceProfile.checked = useProfile;
-      if (directPanel) directPanel.hidden = useProfile;
-      if (profilePanel) profilePanel.hidden = !useProfile;
-    };
-
-    const refreshSTProfiles = () => {
-      if (!profileSelect) return;
-      const cur = loadSettings();
-      const profiles = listSTConnectionProfiles();
-      profileSelect.innerHTML = '';
-      if (!profiles.length) {
-        const opt = doc.createElement('option');
-        opt.value = '';
-        opt.textContent = '未检测到酒馆连接预设（请先在酒馆 Connection Manager 配置）';
-        profileSelect.appendChild(opt);
-        return;
-      }
-      const blank = doc.createElement('option');
-      blank.value = '';
-      blank.textContent = '请选择酒馆连接预设';
-      profileSelect.appendChild(blank);
-      for (const p of profiles) {
-        const opt = doc.createElement('option');
-        opt.value = p.id;
-        opt.textContent = p.model ? `${p.name}（${p.model}）` : p.name;
-        if (cur.stProfileId === p.id || cur.stProfileId === p.name) opt.selected = true;
-        profileSelect.appendChild(opt);
-      }
     };
 
     const refreshPresetDropdown = () => {
@@ -309,7 +274,6 @@ async function mountExtensionSettings(hud) {
     if (enablePrefillChk) enablePrefillChk.checked = Boolean(settings.enablePrefill);
     if (prefillTextInput) prefillTextInput.value = settings.prefillText || '思考已结束。';
     syncModeVisibility();
-    refreshSTProfiles();
     refreshPresetDropdown();
 
     const curManorState = loadManorState();
@@ -323,14 +287,6 @@ async function mountExtensionSettings(hud) {
         saveSettings({ aiMode: radio.value === 'standalone' ? 'standalone' : 'inline' });
         syncModeVisibility();
         syncItemTaggingPrompt();
-      });
-    }
-    for (const radio of [sourceDirect, sourceProfile].filter(Boolean)) {
-      radio.addEventListener('change', () => {
-        if (!radio.checked) return;
-        saveSettings({ apiSource: radio.value === 'st_profile' ? 'st_profile' : 'direct' });
-        syncModeVisibility();
-        if (radio.value === 'st_profile') refreshSTProfiles();
       });
     }
 
@@ -445,7 +401,6 @@ async function mountExtensionSettings(hud) {
         apiTemperature: form.apiTemperature,
         apiTimeoutMs: form.apiTimeoutMs,
         apiStream: form.apiStream,
-        stProfileId: profileSelect?.value || '',
       });
       if (btn) btn.disabled = true;
       setStatus('正在测试独立接口连接…');
@@ -463,14 +418,6 @@ async function mountExtensionSettings(hud) {
     };
 
     testApiBtn?.addEventListener('click', () => handleTestConnection(testApiBtn));
-    testProfileBtn?.addEventListener('click', () => handleTestConnection(testProfileBtn));
-    refreshProfilesBtn?.addEventListener('click', () => {
-      refreshSTProfiles();
-      setStatus('已刷新酒馆连接预设列表。');
-    });
-    profileSelect?.addEventListener('change', () => {
-      saveSettings({ stProfileId: profileSelect.value });
-    });
 
     presetSelect?.addEventListener('change', () => {
       saveSettings({ activePresetId: presetSelect.value });
@@ -640,6 +587,32 @@ export async function initDaoyuanManorExtension() {
   let fallbackSettleTimer = null;
   let mvuUpdating = false;
   let mvuGuardTimer = null;
+  let abortedFloor = null;
+  let lastBeforeGenKey = '';
+  let lastBeforeGenTs = 0;
+
+  const latestReplySnapshot = () => {
+    const cursor = getLatestFloorCursor();
+    const last = getSTContext()?.chat?.[cursor.msgId] ?? getSTContext()?.chat?.at(-1);
+    const body = last && !last.is_user ? String(last.swipes?.[last.swipe_id ?? 0] ?? last.mes ?? '') : '';
+    return { cursorKey: cursor.key, rawLen: body.length, body };
+  };
+
+  const markCurrentFloorAborted = () => {
+    const snap = latestReplySnapshot();
+    abortedFloor = { cursorKey: snap.cursorKey, rawLen: snap.rawLen };
+  };
+
+  const isCurrentFloorAborted = () => {
+    if (!abortedFloor) return false;
+    const snap = latestReplySnapshot();
+    if (snap.cursorKey !== abortedFloor.cursorKey || snap.rawLen !== abortedFloor.rawLen) {
+      // 楼层已推进、切换分支或原地重新生成了新正文，自动解除旧残缺楼层封锁，绝不污染后续回合！
+      abortedFloor = null;
+      return false;
+    }
+    return true;
+  };
 
   const clearFallbackTimer = () => {
     if (fallbackSettleTimer) {
@@ -654,9 +627,19 @@ export async function initDaoyuanManorExtension() {
     }
   };
 
-  const runSettlementAndNotify = async () => {
+  const runSettlementAndNotify = async (retryCount = 0) => {
     clearFallbackTimer();
     const res = await settleTurnIfNeeded(false);
+    // 若新正文已渲染完毕但慢速/异步 MVU 尚未把 stat_data 写到新楼层，自动温和轮询重试最多 8 次（覆盖约 12 秒窗口）
+    if (res?.waitingVariables && !disposed && retryCount < 8 && !mvuUpdating && !isCurrentFloorAborted()) {
+      fallbackSettleTimer = setTimeout(() => {
+        fallbackSettleTimer = null;
+        if (!mvuUpdating && !isCurrentFloorAborted() && !disposed) {
+          void runSettlementAndNotify(retryCount + 1);
+        }
+      }, 1500);
+      return res;
+    }
     if (res?.reason && !res.settled) showToast(res.reason, 'warning');
     if (res?.settled) {
       const msgs = [];
@@ -666,6 +649,10 @@ export async function initDaoyuanManorExtension() {
       if (res.craftPromotions?.length) msgs.push(res.craftPromotions.join('、'));
       if (msgs.length) {
         showToast(`玄天仙庄：${msgs.join(' · ')}！`, 'success');
+      }
+      if (res.skippedOps?.length) {
+        const labels = res.skippedOps.map((x) => `${x.label}（${x.reason}）`).join('；');
+        showToast(`部分预存因剧情变动已自动略过：${labels}`, 'warning');
       }
     }
     if (res?.needsStandaloneBroker && !disposed) {
@@ -681,31 +668,62 @@ export async function initDaoyuanManorExtension() {
     }
     syncItemTaggingPrompt();
     hud.render();
+    return res;
+  };
+
+  // 打开仙庄悬浮球或点击顶栏 ↻ 刷新时，顺带自愈检查是否存在因手机后台节流漏结算的已完成楼层
+  hud.onOpenPanel = () => {
+    if (!disposed && !mvuUpdating && !isCurrentFloorAborted()) {
+      void runSettlementAndNotify(0);
+    }
+  };
+  hud.onManualSync = async () => {
+    if (!disposed && !mvuUpdating && !isCurrentFloorAborted()) {
+      await runSettlementAndNotify(0);
+    }
   };
 
   const hasInlineUpdateBlockInLatestReply = () => {
-    const last = getSTContext()?.chat?.at(-1);
-    if (!last || last.is_user) return false;
-    const body = String(last.swipes?.[last.swipe_id ?? 0] ?? last.mes ?? '');
-    return /<UpdateVariable\b/i.test(body);
+    const snap = latestReplySnapshot();
+    return Boolean(snap.body && /<UpdateVariable\b/i.test(snap.body));
   };
 
   const unsub = subscribeHostEvents({
     onChatChanged: () => {
       mvuUpdating = false;
+      abortedFloor = null;
       clearFallbackTimer();
       clearMvuGuard();
       warm();
     },
-    onBeforeGenerate: () => {
+    onBeforeGenerate: (type, _opts, dryRun) => {
+      if (dryRun === true || type === 'quiet') return;
       mvuUpdating = false;
+      abortedFloor = null;
       clearFallbackTimer();
       clearMvuGuard();
-      capturePreTurnBaseline();
+      const restored = preparePendingForReroll(typeof type === 'string' ? type : '');
+      const curKey = `${getLatestFloorCursor().key}:${loadManorState().pendingOps.map((o) => o.id).join(',')}`;
+      const now = Date.now();
+      if (curKey !== lastBeforeGenKey || now - lastBeforeGenTs > 350) {
+        lastBeforeGenKey = curKey;
+        lastBeforeGenTs = now;
+        capturePreTurnBaseline(true);
+      }
       syncItemTaggingPrompt();
+      if (restored) hud.render();
+    },
+    onGenerationStopped: () => {
+      // 玩家手动中止或生成报错中断：仅锁定当前残缺楼层快照不予结算，绝不波及后续新回合！
+      mvuUpdating = false;
+      markCurrentFloorAborted();
+      clearFallbackTimer();
+      clearMvuGuard();
+      syncItemTaggingPrompt();
+      hud.render();
     },
     onMvuStarted: () => {
-      // v1.9.2 时序防抢跑：MVU 异步模型已启动，立即挂起短兜底定时器，静待 MVU 写库完成
+      // v1.9.8 时序防抢跑：MVU 异步模型已启动，立即挂起短兜底定时器，静待 MVU 写库完成
       mvuUpdating = true;
       clearFallbackTimer();
       clearMvuGuard();
@@ -713,35 +731,41 @@ export async function initDaoyuanManorExtension() {
         mvuGuardTimer = null;
         if (mvuUpdating && !disposed) {
           mvuUpdating = false;
-          runSettlementAndNotify();
+          void runSettlementAndNotify(0);
         }
       }, 60000);
     },
     onMvuUpdated: () => {
       // 首选精准时机：MVU 已将新楼层变量彻底落盘，立即解除挂起并按序执行仙庄结算 -> 独立 API 解析
       mvuUpdating = false;
+      abortedFloor = null;
       clearMvuGuard();
-      runSettlementAndNotify();
+      void runSettlementAndNotify(0);
     },
     onMvuEndedOrFailed: () => {
+      // MVU 变量更新报错失败（常伴随正文报错或截断）：仅锁定当前故障楼层快照，原样保留预存待重 Roll
       mvuUpdating = false;
+      markCurrentFloorAborted();
+      clearFallbackTimer();
       clearMvuGuard();
-      runSettlementAndNotify();
+      syncItemTaggingPrompt();
+      hud.render();
     },
     onMessageRendered: () => {
-      // 若 MVU 异步更新已显式开始，绝不启动 950ms 抢跑定时器！
+      // 若 MVU 异步更新已显式开始，或当前楼层正是刚发生生成中断/MVU失败的那一层，暂不启动兜底结算
       if (mvuUpdating) return;
+      if (isCurrentFloorAborted()) return;
       clearFallbackTimer();
       // 若宿主存在活跃 Mvu 且正文不含内联 <UpdateVariable>，疑似外部异步 MVU 即将启动，温和放宽等待至 2600ms
       const hasActiveMvu = Boolean(hw.Mvu || window.Mvu);
       const delayMs = hasActiveMvu && !hasInlineUpdateBlockInLatestReply() ? 2600 : 950;
       fallbackSettleTimer = setTimeout(() => {
         fallbackSettleTimer = null;
-        if (!mvuUpdating && !disposed) runSettlementAndNotify();
+        if (!mvuUpdating && !isCurrentFloorAborted() && !disposed) void runSettlementAndNotify(0);
       }, delayMs);
     },
     onFloorOrStateChanged: async () => {
-      // 切档、删楼回退或重roll后同步校准快照
+      // 切档、删楼回退、重roll或异步 Mvu 就绪后同步校准快照
       mvuUpdating = false;
       clearMvuGuard();
       const result = await settleTurnIfNeeded(false);
@@ -753,7 +777,7 @@ export async function initDaoyuanManorExtension() {
 
   // 暴露全局 API 供调试或联动查询
   hw.DaoyuanManor = {
-    version: '1.9.2',
+    version: '1.9.8',
     open: () => hud.setOpen(true),
     close: () => hud.setOpen(false),
     refresh: () => hud.render(),

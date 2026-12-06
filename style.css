@@ -11,8 +11,6 @@
 #dy-manor-ext-settings-root label small{display:block;color:#b1c3bf}
 #dy-manor-ext-settings-root .dy-ms-standalone{margin-top:6px;padding:12px;border:1px solid #496660;border-radius:6px;background:rgba(10,27,30,.65);display:grid;gap:10px}
 #dy-manor-ext-settings-root .dy-ms-standalone[hidden],#dy-manor-ext-settings-root .dy-ms-panel[hidden]{display:none}
-#dy-manor-ext-settings-root .dy-ms-source-tabs{display:flex;flex-wrap:wrap;gap:12px;border-bottom:1px solid #3c5752;padding-bottom:6px}
-#dy-manor-ext-settings-root .dy-ms-source-tabs label{min-height:32px;padding:2px 0}
 #dy-manor-ext-settings-root .dy-ms-panel{display:grid;gap:8px}
 #dy-manor-ext-settings-root .dy-ms-field{display:grid;gap:4px}
 #dy-manor-ext-settings-root .dy-ms-fld-lbl{display:block;min-height:0;padding:0;font-size:12px;color:#d6c096;cursor:default}
@@ -38,3 +36,5 @@
 #dy-manor-ext-settings-root .dy-ms-actions button{width:100%;min-height:42px;border:1px solid #5c7369;border-radius:5px;background:#203b3c;color:#eceadd;font:inherit;cursor:pointer}
 #dy-manor-ext-settings-root #dy-manor-open-btn{color:#251f13;background:#dfc38b}
 #dy-manor-ext-settings-root button:focus-visible,#dy-manor-ext-settings-root input:focus-visible,#dy-manor-ext-settings-root select:focus-visible,#dy-manor-ext-settings-root textarea:focus-visible{outline:2px solid #c4ecdf;outline-offset:2px}
+#dy-manor-ext-settings-root select.dy-ms-input{color:#f3ebdd!important;-webkit-text-fill-color:#f3ebdd!important;background-color:#0d2124!important;opacity:1}
+#dy-manor-ext-settings-root select.dy-ms-input option{background:#0d2124;color:#f3ebdd}

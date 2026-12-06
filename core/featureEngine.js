@@ -26,14 +26,16 @@ export function featureDefaults() {
 function remove(stat, { source, name, qty }) {
   const inventory = source === 'gear' ? stat.主角?.器物 : stat.主角?.储物袋;
   const item = inventory?.[name];
-  requireThat(item && Number.isSafeInteger(qty) && qty > 0, '原物已不可用');
+  requireThat(item && Number.isFinite(qty) && qty > 0, '原物已不可用');
   if (source === 'gear') {
     requireThat(qty === 1, '器物只可逐件交割');
     delete inventory[name];
   } else {
-    requireThat(+item.数量 >= qty, '储物袋中的' + name + '已不足');
-    item.数量 -= qty;
-    if (!item.数量) delete inventory[name];
+    const cur = Number(item.数量);
+    requireThat(Number.isFinite(cur) && cur >= qty - 1e-6, '储物袋中的' + name + '已不足');
+    const next = Number((cur - qty).toFixed(4));
+    if (next <= 0) delete inventory[name];
+    else item.数量 = next;
   }
 }
 function same(a, b, keys) {
@@ -43,8 +45,9 @@ function same(a, b, keys) {
   );
 }
 
-export function applyFeatureOp(op, state, stat) {
+export function applyFeatureOp(op, state, stat, options = {}) {
   const p = op.payload;
+  const isSettling = Boolean(options?.settling);
   let check;
   try {
     switch (op.type) {
@@ -67,15 +70,30 @@ export function applyFeatureOp(op, state, stat) {
         check = makeSeat(state, stat, p).payload;
         same(p, check, ['prev', 'from']);
         break;
-      case 'event_choice':
-        check = makeChoice(state, stat, p).payload;
-        same(p, check, ['eventType', 'plot', 'friend', 'pet', 'clue', 'effect', 'quest']);
+      case 'event_choice': {
+        // v1.9.5：奇遇为当轮一次性单据，直接按点选时锁定的 payload 校验，
+        // 绝不再重跑 makeChoice() 因储物袋顺位变化或 MVU 拟人拆零改名（如“半瓶…”）而误报“筹备条件或账目已变”！
+        const activeEv = state.eventState?.activeEvent;
+        if (!isSettling) {
+          requireThat(activeEv && p.id === activeEv.id, '奇遇已变更或已流散');
+        }
+        check = { ...p, items: Array.isArray(p.items) ? p.items : [] };
         break;
+      }
       default:
         return null;
     }
-    same(p, check, ['items', 'costLow', 'incomeLow', 'maximumUnitLow']);
-    for (const item of check.items) remove(stat, item);
+    if (op.type !== 'event_choice') {
+      same(p, check, ['items', 'costLow', 'incomeLow', 'maximumUnitLow']);
+    }
+    for (const item of check.items) {
+      if (op.type === 'event_choice' && isSettling) {
+        // 结算态回放时，若 MVU 已在正文提前消耗或改名为半瓶/残余物，交由 reconcileInventory 智能核销，绝不阻塞奇遇结案
+        try { remove(stat, item); } catch {}
+      } else {
+        remove(stat, item);
+      }
+    }
     if (op.type === 'seat_change') occupy(state, check);
     if (op.type === 'event_choice') chooseEvent(state, check);
     if (op.type === 'guard_prepare') {

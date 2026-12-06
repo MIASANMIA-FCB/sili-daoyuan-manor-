@@ -43,6 +43,7 @@ import { draw, slotted, observeHeart } from './featureCommon.js';
 import { applyGongfaProficiencyGain } from './gongfaEngine.js';
 import { collectPendingMarketAuditBatch, recordMarketAppraisals } from './marketEngine.js';
 import {
+  getHostWindow,
   getLatestFloorCursor,
   getStateStorageKey,
   getSTContext,
@@ -96,8 +97,8 @@ function deductBagItem(statData, itemName, qty = 1) {
   const bag = statData?.主角?.储物袋;
   if (!bag || typeof bag !== 'object') return false;
   const cur = Number(bag[itemName]?.数量 || 0);
-  if (!Number.isSafeInteger(qty) || qty < 1 || cur < qty) return false;
-  const next = cur - qty;
+  if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(cur) || cur < qty - 1e-6) return false;
+  const next = Number((cur - qty).toFixed(4));
   if (next <= 0) delete bag[itemName];
   else bag[itemName].数量 = next;
   return true;
@@ -119,7 +120,7 @@ function addBagItem(statData, itemName, qty = 1, desc = '') {
 /**
  * 在克隆状态上单步推演一条预存操作（同时用于点击前校验、UI 乐观预览与回合结算）
  */
-export function applySinglePendingOp(op, effState, effStat) {
+export function applySinglePendingOp(op, effState, effStat, options = {}) {
   if (!op || !op.type) return { ok: false, reason: '无效预存指令' };
   // 一单完整通过才替换投影。验货、扣石、一次性加成中途失败都不污染后续玉简。
   const { floorSnapshots, branchSnapshots, ...small } = effState;
@@ -131,7 +132,7 @@ export function applySinglePendingOp(op, effState, effStat) {
     if (!Number.isSafeInteger(cost) || !Number.isSafeInteger(p.incomeLow ?? 0) || (p.incomeLow || 0) < 0)
       return {ok:false, reason:'玉简价款无效'};
     if (resolveManorAccessMode(state, stat).isInnate) state.unlockedCount = Math.max(2, state.unlockedCount);
-    const feature = applyFeatureOp(op, state, stat);
+    const feature = applyFeatureOp(op, state, stat, options);
     const res = feature || applyCoreOp(op, state, stat);
     if (!res.ok) return res;
     if (feature && !applySpiritStoneSpendToBag(stat, cost)) return {ok:false, reason:'可用灵石不足，需 ' + formatStoneCost(cost)};
@@ -544,8 +545,8 @@ function savePendingRevision(state) {
   if (snap && state.branchSnapshots?.[cursor.key]) state.branchSnapshots[cursor.key] = safeClone(snap);
   saveManorState(state);
   const prior = preTurnByChat.get(getStateStorageKey());
-  // 玩家消息已经发出之后新增的玉简留给下一轮。保留发送前库存，即使正文已动用这些原物。
-  if (!(prior?.sent && cursor.msgId > prior.anchorId)) capturePreTurnBaseline(false);
+  // 仅当顶层确为玩家刚发出的在途消息（cursor.isUser）时保留本轮发送前快照；若 AI 回复已在顶层，立即刷新基准以免旧 sentIds 误拦截新预存！
+  if (!(prior?.sent && cursor.isUser && cursor.msgId > prior.anchorId)) capturePreTurnBaseline(false);
 }
 
 function editingDuringWrite() {
@@ -1110,6 +1111,27 @@ function reconcileInventory(sd, before, ledger) {
   if (!paid) pay(sd);
   if (!credited) receive(sd);
 
+  const PARTIAL_RE = /^(?:半瓶|半份|半株|半颗|半粒|半盏|残余|剩余|余下|少许)[·・\s]?|[（(]?(?:半瓶|半份|残余|剩余|余半)[）)]?$/u;
+  const stripPartial = (n) => String(n || '').replace(/^(?:半瓶|半份|半株|半颗|半粒|半盏|残余|剩余|余下|少许)[·・\s]?/u, '').replace(/[（(]?(?:半瓶|半份|残余|剩余|余半)[）)]?$/u, '').trim();
+  const hasMvuPartialConsumption = (name, spent, observed) => {
+    if (spent <= 0) return false;
+    // 1. 原条目本身已发生减少（哪怕 MVU 按剧情只扣了 0.5 份），或原条目已彻底消失且出现同名“半瓶/残余”替代物
+    if (observed < 0) return true;
+    // 2. 原本数量为 1，MVU 直接把条目删掉换成“半瓶XXX”（上面 observed = -1 已命中）；
+    //    若 baseline 本身就是新楼层（oldBag 已无该物），检查 curBag 是否出现了对应“半瓶/残余”同源物
+    const core = stripPartial(name);
+    if (!core) return false;
+    const baseHasCore = Object.hasOwn(oldBag, name);
+    if (!baseHasCore) {
+      for (const curKey of Object.keys(bag)) {
+        if (curKey !== name && PARTIAL_RE.test(curKey) && stripPartial(curKey) === core) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
   const names = new Set([
     ...Object.keys(ledger.bagConsumed),
     ...Object.keys(ledger.bagProduced),
@@ -1121,19 +1143,31 @@ function reconcileInventory(sd, before, ledger) {
     const prot = ledger.bagProtected?.[name] || 0;
     const observed = Number(bag[name]?.数量 || 0) - Number(oldBag[name]?.数量 || 0);
     const expectedNet = gain - spent;
-    if (observed === expectedNet) continue;
+    if (Math.abs(observed - expectedNet) < 1e-6) continue;
     // 若触发护药/护材保住了主材，而原卡 MVU 误按全损多扣了该主材，自动补回护住的份数
     if (prot > 0 && observed < expectedNet) {
       const refund = Math.min(prot, expectedNet - observed);
       if (refund > 0) addBagItem(sd, name, refund, oldBag[name]?.描述);
       continue;
     }
+    // v1.9.5：若 MVU 已在正文拟人扣除了半瓶/小数份或改名为“半瓶XXX”，视同已履约消耗，绝不再重复扣除剩余半瓶！
+    if (spent > 0 && gain === 0 && hasMvuPartialConsumption(name, spent, observed)) {
+      if (observed < 0 && -observed < spent && Math.abs(spent - 1) < 1e-6) {
+        continue;
+      }
+      if (!Object.hasOwn(oldBag, name) && !Object.hasOwn(bag, name)) {
+        continue;
+      }
+    }
     // 同轮可先采收再使用，只补未入账部分，保留其他剧情产出。
     let net = expectedNet;
     if (observed < 0 && spent) net += Math.min(spent, -observed);
     if (observed > 0 && gain) net -= Math.min(gain, observed);
-    if (net < 0 && !deductBagItem(sd, name, -net)) throw new Error('「' + name + '」数量发生变化，请核对原物');
-    if (net > 0) addBagItem(sd, name, net, ledger.bagProduced[name]?.desc || oldBag[name]?.描述);
+    if (net < -1e-6 && !deductBagItem(sd, name, -net)) {
+      // 若原物已因正文消耗或改名而不复存在，不阻断整轮交割（仅当明确存在剩余却不够扣时继续核销）
+      if (Object.hasOwn(bag, name)) throw new Error('「' + name + '」数量发生变化，请核对原物');
+    }
+    if (net > 1e-6) addBagItem(sd, name, net, ledger.bagProduced[name]?.desc || oldBag[name]?.描述);
   }
   for (const name of ledger.gearConsumed) {
     if (sd.主角.器物?.[name]) delete sd.主角.器物[name];
@@ -1170,12 +1204,114 @@ export function refreshCompanionFloor() {
 }
 
 function historicalStat(msgId) {
+  const hw = getHostWindow();
   const chat = getSTContext()?.chat;
+  const mvuApi = hw?.Mvu ?? (typeof window !== 'undefined' ? window.Mvu : null);
   for (let i = msgId; i >= 0 && chat; i--) {
+    if (typeof mvuApi?.getMvuData === 'function') {
+      try {
+        const d = mvuApi.getMvuData({ type: 'message', message_id: i });
+        if (d?.stat_data?.主角) return d.stat_data;
+      } catch {}
+    }
     const m = chat[i], sd = m?.variables?.[m?.swipe_id ?? 0]?.stat_data;
     if (sd?.主角) return sd;
   }
   return null;
+}
+
+function isErroredOrIncompleteReply(msg, swipeId) {
+  if (!msg || msg.is_system || msg.is_error || msg.extra?.is_error) return true;
+  const raw =
+    typeof msg.swipes?.[swipeId] === 'string'
+      ? msg.swipes[swipeId]
+      : typeof msg.mes === 'string'
+        ? msg.mes
+        : '';
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  // 流式被截断：出现了 <UpdateVariable 但未闭合 </UpdateVariable>
+  if (/<UpdateVariable\b/i.test(trimmed) && !/<\/(?:UpdateVariable|JSONPatch)\s*>/i.test(trimmed)) return true;
+  // 常见反代 / 酒馆报错气泡文本拦截，严禁将报错气泡当成有效正文提前结算消费预存！
+  if (
+    /^(?:⚠️|❌|\[?(?:Error|API Error|Request Error|Generation Error|TypeError|FetchError|NetworkError|报错|请求失败|生成失败|网络错误|连接失败)\b)/i.test(
+      trimmed,
+    )
+  ) {
+    return true;
+  }
+  if (trimmed.length < 40 && /(?:502 Bad Gateway|504 Gateway|429 Too Many|Internal Server Error|Failed to fetch)/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 在玩家点击重 Roll（Swipe）或报错后重新生成（Regenerate）触发新请求前同步调用：
+ * 若当前顶层楼层正是已结算楼层（或刚删掉报错楼层尚未完成异步回退），
+ * 立即同步回退到该轮发送前快照，使 state.pendingOps 原样恢复并重新随本轮请求发送给正文 AI！
+ */
+export function preparePendingForReroll(genType = '') {
+  if (genType === 'continue' || genType === 'quiet') return false;
+  const scope = getStateStorageKey();
+  if (settling.has(scope)) return false;
+  const cursor = getLatestFloorCursor();
+  const state = loadManorState();
+  if (cursor.msgId < 0 || state.lastSettledMsgId < 0) return false;
+
+  // 情形 A：刚删除了已结算的末尾回复（如点 Regenerate 删旧楼瞬间），同步回退到 <= cursor.msgId 的快照
+  if (cursor.msgId < state.lastSettledMsgId) {
+    const prev = Object.keys(state.floorSnapshots)
+      .map(Number)
+      .filter((n) => n <= cursor.msgId)
+      .sort((a, b) => b - a)[0];
+    const snap = state.branchSnapshots[cursor.key] || (prev !== undefined ? state.floorSnapshots[prev] : null);
+    if (!snap) return false;
+    applyCompactSnapshot(state, snap);
+    for (const key of Object.keys(state.floorSnapshots)) {
+      if (+key > cursor.msgId) {
+        delete state.floorSnapshots[key];
+        replayByFloor.delete(scope + '/' + key);
+      }
+    }
+    for (const k of Object.keys(state.branchSnapshots)) {
+      if (+k.split(':')[0] > cursor.msgId) delete state.branchSnapshots[k];
+    }
+    state.lastSettledMsgId = prev !== undefined ? prev : cursor.msgId;
+    state.lastSettledSwipeId = 0;
+    saveManorState(state, scope);
+    return true;
+  }
+
+  // 情形 B：在同一 AI 楼层上右滑重 Roll 新分支（如 12:0 -> 12:1）或原地覆盖重新生成（12:0 -> 12:0）
+  if (cursor.msgId === state.lastSettledMsgId && !cursor.isUser) {
+    const msg = getSTContext()?.chat?.[cursor.msgId];
+    // 若旧分支仍有有效正文且正在切换到新 swipeId，先封存旧分支快照供日后左滑切回
+    if (cursor.swipeId !== state.lastSettledSwipeId) {
+      const prevSwipeBody = String(msg?.swipes?.[state.lastSettledSwipeId] ?? '').trim();
+      if (prevSwipeBody) {
+        state.branchSnapshots[cursor.msgId + ':' + state.lastSettledSwipeId] = extractCompactSnapshot(state);
+      }
+    }
+    const prev = Object.keys(state.floorSnapshots)
+      .map(Number)
+      .filter((n) => n < cursor.msgId)
+      .sort((a, b) => b - a)[0];
+    if (prev === undefined || !state.floorSnapshots[prev]) return false;
+    const previous = state.floorSnapshots[prev];
+    const legacyOps = state.lastTurnOps;
+    applyCompactSnapshot(state, previous);
+    if (!Array.isArray(previous.pendingOps) && !state.pendingOps.length && Array.isArray(legacyOps)) {
+      state.pendingOps = safeClone(legacyOps);
+    }
+    // 将已结算锚点退回发送前楼层，使本次重 Roll 提示词正常注入并在生成完毕后正常走新楼层结算
+    state.lastSettledMsgId = prev;
+    state.lastSettledSwipeId = 0;
+    saveManorState(state, scope);
+    return true;
+  }
+
+  return false;
 }
 
 export async function settleTurnIfNeeded(force = false) {
@@ -1234,7 +1370,7 @@ export async function settleTurnIfNeeded(force = false) {
           collectPendingProfileAuditBatch(state, liveStat).length > 0);
       return { settled: false, needsStandaloneBroker: lateAudit };
     }
-    if (msg?.is_system || (typeof msg?.mes === 'string' && !msg.mes.trim() && !msg.swipes?.[cursor.swipeId]?.trim())) return { settled:false, waitingAssistant:true };
+    if (isErroredOrIncompleteReply(msg, cursor.swipeId)) return { settled: false, waitingAssistant: true };
     const afterStat = readCurrentMvuData()?.stat_data;
     if (!afterStat?.主角) return { settled:false, waitingVariables:true };
 
@@ -1269,9 +1405,10 @@ export async function settleTurnIfNeeded(force = false) {
 
     const baselineStat = baseline?.statData || historicalStat(cursor.msgId-1) || afterStat;
     observeHeart(state, baselineStat.主角);
+    const isImmediateSkip = (op) => op?.type === 'event_choice' && op?.payload?.choice === 'skip';
     const sentIds = baseline?.sent && !sameFloor ? new Set(baseline.orderIds) : null;
-    const opsToCommit = safeClone(state.pendingOps.filter(op=>!sentIds || sentIds.has(op.id)));
-    const deferred = sentIds ? state.pendingOps.filter(op=>!sentIds.has(op.id)) : [];
+    const opsToCommit = safeClone(state.pendingOps.filter(op => !sentIds || sentIds.has(op.id) || isImmediateSkip(op)));
+    const deferred = sentIds ? state.pendingOps.filter(op => !sentIds.has(op.id) && !isImmediateSkip(op)) : [];
     // 用户发送楼作为当前回复的回放基准，只保存本轮已送出的玉简。
     if (!sameFloor && state.floorSnapshots[cursor.msgId-1]) {
       state.floorSnapshots[cursor.msgId-1].pendingOps = safeClone(opsToCommit);
@@ -1279,10 +1416,15 @@ export async function settleTurnIfNeeded(force = false) {
     sanitizeMissingEquippedItems(state, baselineStat);
     const tempStatForReplay = safeClone(baselineStat);
     const appliedOps = [];
+    const skippedOps = [];
     state.pendingOps = [];
     for (const op of opsToCommit) {
-      const res = applySinglePendingOp(op, state, tempStatForReplay);
-      if (!res.ok) return {settled:false, reason:'玉简保留待核对。' + res.reason};
+      const res = applySinglePendingOp(op, state, tempStatForReplay, { settling: true });
+      if (!res.ok) {
+        // v1.9.5 防死锁安全阀：单条因剧情变动失效的玉简单独移出跳过，绝不冻死其余预存、灵田生长或奇遇单轮流散！
+        skippedOps.push({ label: op.label || op.type, reason: res.reason || '条件已变更' });
+        continue;
+      }
       appliedOps.push(op);
       state.pendingOps.push(op);
     }
@@ -1547,7 +1689,10 @@ export async function settleTurnIfNeeded(force = false) {
       return true;
     });
 
-    if (!written.ok) return {settled:false, reason:written.reason || '本轮未完成写入，玉简已保留'};
+    if (!written.ok) {
+      if (captured) captured.sent = false;
+      return {settled:false, reason:written.reason || '本轮未完成写入，玉简已保留'};
+    }
     state.syncedMvuBuffs = nextSyncedBuffs;
     state.lastTurnOps = appliedOps;
     state.pendingOps = deferred;
@@ -1572,6 +1717,7 @@ export async function settleTurnIfNeeded(force = false) {
       maturedNow,
       repairedCount,
       sparedMaterials,
+      skippedOps,
       craftPromotions,
       legacyTaggedCount,
       legacyRepairedDescCount,

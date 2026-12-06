@@ -393,6 +393,7 @@ export class ManorHudController {
     this.winEl.inert = !this.isOpen;
     this.orbEl.setAttribute?.('aria-expanded', String(this.isOpen));
     if (this.isOpen) {
+      this.onOpenPanel?.();
       ensureImageLibraryLoaded(false).then(() => this.render());
       this.render();
       (activeModal(this.shadow)?.querySelector('button') || this.shadow.getElementById('dy-btn-close'))?.focus?.({ preventScroll: true });
@@ -807,8 +808,9 @@ export class ManorHudController {
       const btn = this.shadow.getElementById('dy-btn-sync');
       btn.disabled = true;
       try {
+        await this.onManualSync?.();
         await ensureImageLibraryLoaded(true);
-        showToast('已同步道渊最新立绘库！', 'success');
+        showToast('已同步仙庄账目与道渊最新立绘库！', 'success');
         this.render();
       } catch {
         showToast('立绘库暂时无法同步，请稍后重试。', 'warning');

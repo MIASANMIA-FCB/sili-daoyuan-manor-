@@ -3,7 +3,7 @@
     <div class="inline-drawer-toggle inline-drawer-header"><b>道渊 · 玄天仙庄</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
     <div class="inline-drawer-content">
       <section class="dy-ms-book" aria-label="仙庄设置">
-        <header><small>玄天界　／　洞府手札</small><h3>仙庄设置</h3><p>四品灵石通用。预存先记入玉简，随下一轮正文结算。</p></header>
+        <header><small>玄天界　／　洞府手札 · v1.9.8</small><h3>仙庄设置</h3><p>四品灵石通用。预存先记入玉简，随下一轮正文结算。</p></header>
         <fieldset><legend>洞府入口</legend>
           <label><input type="checkbox" id="dy-manor-only-daoyuan" checked><span>仅在《道渊》角色卡中显示悬浮球</span></label>
           <label><input type="checkbox" id="dy-manor-allow-acquired" checked><span>允许后天辟界<small>两种种田气运均可免费开庄。无此气运时可预存 50 中品灵石辟界。未开辟前不注入仙庄提示词。</small></span></label>
@@ -16,10 +16,6 @@
             <label><input type="radio" name="dy-manor-ai-mode" id="dy-manor-mode-standalone" value="standalone"><span>独立 API 解析（主模型零负担）<small>平时剧情对主模型 0 字符 0 Token 注入，每轮收尾由独立接口单次合并解析。</small></span></label>
           </div>
           <div id="dy-manor-standalone-box" class="dy-ms-standalone" hidden>
-            <div class="dy-ms-source-tabs">
-              <label><input type="radio" name="dy-manor-api-source" id="dy-manor-source-direct" value="direct" checked><span>OpenAI 兼容直连</span></label>
-              <label><input type="radio" name="dy-manor-api-source" id="dy-manor-source-st-profile" value="st_profile"><span>复用酒馆连接预设</span></label>
-            </div>
             <div id="dy-manor-direct-panel" class="dy-ms-panel">
               <div class="dy-ms-field">
                 <label class="dy-ms-fld-lbl" for="dy-manor-endpoint-select">已保存直连渠道（点击一键切换）</label>
@@ -64,16 +60,6 @@
                 <button type="button" id="dy-manor-add-endpoint-btn" class="dy-ms-btn">另存新渠道</button>
                 <button type="button" id="dy-manor-del-endpoint-btn" class="dy-ms-btn dy-ms-btn-warn" disabled>删除渠道</button>
                 <button type="button" id="dy-manor-test-api-btn" class="dy-ms-btn">测试连接</button>
-              </div>
-            </div>
-            <div id="dy-manor-st-profile-panel" class="dy-ms-panel" hidden>
-              <div class="dy-ms-field">
-                <label class="dy-ms-fld-lbl" for="dy-manor-st-profile-select">酒馆 Connection Profile</label>
-                <select id="dy-manor-st-profile-select" class="dy-ms-input"></select>
-              </div>
-              <div class="dy-ms-row">
-                <button type="button" id="dy-manor-refresh-profiles-btn" class="dy-ms-btn">刷新预设</button>
-                <button type="button" id="dy-manor-test-st-profile-btn" class="dy-ms-btn dy-ms-btn-gold">测试连接</button>
               </div>
             </div>
             <details class="dy-ms-adv">

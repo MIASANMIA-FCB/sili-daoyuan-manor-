@@ -237,27 +237,77 @@ export function candidateAppraisal(row, hall, shift = 0) {
   return lead + body;
 }
 
+const LEGACY_HALL_HINT_RE = {
+  field: /药园|药畦|灵田|灵株|灵草/,
+  alchemy: /丹房|炼丹|丹炉|丹火/,
+  forge: /器房|炼器|器台|铸器|熔炉/,
+  pets: /宠房|兽房|灵宠|灵泉|异兽/,
+};
+
+const LEGACY_TAIL_BY_HALL = {
+  field: {
+    S: '若邀入灵药园，可凭「{spec}」造诣调理药畦水土、催发草木生机。',
+    A: '气机与药园草木相契，若邀入灵药园引气润畦，可助灵株舒展孕灵。',
+    B: '若邀入灵药园闲居巡护，可替道主看顾四时晨露、护持药畦安稳。',
+  },
+  alchemy: {
+    S: '若邀入炼丹房，可凭「{spec}」火候造诣替道主分火凝丹。',
+    A: '灵息与丹炉地火相生，若邀入炼丹房掠阵助火，可令炉温愈发澄净。',
+    B: '若邀入炼丹房炉侧守关，可替道主隔绝外扰、稳固凝丹心神。',
+  },
+  forge: {
+    S: '若邀入炼器房，可凭「{spec}」功底协理百炼熔铸与器纹温养。',
+    A: '气机锋芒与炉火相投，若邀入炼器房引气淬炼，可助器纹凝定。',
+    B: '若邀入炼器房器台静守，可替道主护持炉侧清宁、免开炉分心之虞。',
+  },
+  pets: {
+    S: '若邀入灵宠房，可凭「{spec}」手段调教血脉、统御并温养诸宠。',
+    A: '气息令异兽天然亲近，若邀入灵宠房抚慰照应，可令驻宠驯顺安伏。',
+    B: '若邀入灵宠房灵泉畔看顾，可替道主安抚诸宠躁意、分担饲育琐务。',
+  },
+};
+
+export function adaptLegacyNoteForHall(legacyNote, row, hall) {
+  const raw = String(legacyNote || '').trim();
+  if (!raw) return '';
+  // 若旧评语本身已明确点名当前大殿（如专为丹房所写且当前正看丹房），原样保留
+  if (LEGACY_HALL_HINT_RE[hall]?.test(raw)) return raw;
+  // 提取前半截人物专属底蕴特质（如“身怀傲雪剑骨与太阴寒息”），剥离泛泛的“若邀入殿…”旧尾句后按当前大殿与评级动态落脚
+  const splitMatch = raw.match(/^(.{4,28}?)[，,；;]\s*(?:若邀|若请|倘若|倘请|如邀|邀入|请入|若入|入殿|坐镇)/u);
+  const lead = splitMatch
+    ? splitMatch[1].trim()
+    : raw.split(/[，,；;。]/u)[0]?.trim() || '';
+  const tailTpl = (LEGACY_TAIL_BY_HALL[hall] || LEGACY_TAIL_BY_HALL.alchemy)[row.grade] || LEGACY_TAIL_BY_HALL.alchemy.B;
+  const tail = tailTpl.replace('{spec}', row.specialty || '');
+  if (lead.length >= 4 && lead.length <= 30 && !LEGACY_HALL_HINT_RE.field.test(lead) && !LEGACY_HALL_HINT_RE.alchemy.test(lead) && !LEGACY_HALL_HINT_RE.forge.test(lead) && !LEGACY_HALL_HINT_RE.pets.test(lead)) {
+    return `${lead}，${tail}`;
+  }
+  return candidateAppraisal(row, hall);
+}
+
 function candidate(s, d, hall, name) {
   const profile = companionProfile(s, d, name);
   if (!profile.who.presence) return undefined;
   const { who, parts, personaAnchor, emotion, temperament, saved } = profile;
-  const aiNote = saved?.aiProfile?.note || '';
+  const hallAiNote = saved?.aiProfile?.notes?.[hall] || '';
+  const legacyAiNote = saved?.aiProfile?.note || '';
   const row = {
     ...who,
     hall: Object.keys(HALLS).find((k) => s.hallCompanions?.[k]?.name === name) || '',
     personaAnchor,
     emotion,
     temperament,
-    aiNote,
+    aiNote: hallAiNote || legacyAiNote,
     ...evaluate(hall, who, d, parts, saved?.aiProfile),
   };
+  const resolvedAiNote = hallAiNote || (legacyAiNote ? adaptLegacyNoteForHall(legacyAiNote, row, hall) : '');
   row.note =
     row.hall === hall
       ? localWhisper(row, hall).act
-      : aiNote
-        ? row.hall && HALLS[row.hall] && !aiNote.includes(HALLS[row.hall])
-          ? `现驻${HALLS[row.hall]}；${aiNote}`
-          : aiNote
+      : resolvedAiNote
+        ? row.hall && HALLS[row.hall] && !resolvedAiNote.includes(HALLS[row.hall])
+          ? `现驻${HALLS[row.hall]}；${resolvedAiNote}`
+          : resolvedAiNote
         : candidateAppraisal(row, hall);
   return row;
 }

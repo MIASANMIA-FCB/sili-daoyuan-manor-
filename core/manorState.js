@@ -390,6 +390,18 @@ export function getSlotEffectiveTier(slotState) {
 /**
  * 检查正文中是否已消耗/损毁/赠送了原本装在仙庄设施槽位上的原物；若是则安全自动卸下
  */
+function resolveLiveFacilityItemTier(name, obj, state, scopeKey = 'gear') {
+  if (!obj || typeof obj !== 'object') return 0;
+  const loreText = readItemLoreSnippet(name, 0);
+  const localTier = detectItemTier(name, obj, loreText);
+  const cached = state ? getCachedAppraisal(state, scopeKey, name, obj) : null;
+  const facTier = cached?.facilityTier ? Math.max(1, Math.min(9, Math.round(Number(cached.facilityTier)))) : 0;
+  const semTier = cached?.tier ? Math.max(1, Math.min(9, Math.round(Number(cached.tier)))) : 0;
+  if (facTier) return Math.max(facTier, localTier);
+  if (semTier) return Math.max(semTier, localTier);
+  return localTier;
+}
+
 export function sanitizeMissingEquippedItems(state, statData) {
   if (!statData?.主角) return [];
   const artifacts = statData.主角.器物 || {};
@@ -407,6 +419,21 @@ export function sanitizeMissingEquippedItems(state, statData) {
       if (!available) {
         removed.push({ hallId, slotId: s.id, name: eq.name });
         slotSt.equipped = null;
+        continue;
+      }
+      // v1.9.8：若已镇守在槽的原物在剧情中晋升品阶、重炼蜕变或完成新一轮鉴宝定阶，实时同步最新阶位与描述，免拆装即刻涨加成！
+      const useArt = eq.source === 'artifact' ? true : eq.source === 'bag' ? false : inArtifacts;
+      const liveObj = useArt ? artifacts[eq.name] : bag[eq.name];
+      if (liveObj && typeof liveObj === 'object') {
+        const liveTier = resolveLiveFacilityItemTier(eq.name, liveObj, state, useArt ? 'gear' : 'bag');
+        const nextLevelText = useArt ? String(liveObj.等级 || '') : eq.levelText || '';
+        const levelChanged = Boolean(eq.levelText && nextLevelText && eq.levelText !== nextLevelText);
+        if (liveTier > 0) {
+          eq.tier = levelChanged ? liveTier : Math.max(Number(eq.tier) || 1, liveTier);
+        }
+        if (nextLevelText) eq.levelText = nextLevelText;
+        if (useArt && liveObj.类型) eq.typeText = String(liveObj.类型);
+        if (liveObj.描述) eq.desc = String(liveObj.描述);
       }
     }
   }

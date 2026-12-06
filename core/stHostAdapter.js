@@ -119,7 +119,7 @@ export function loadSettings() {
   const { theme: _retiredTheme, ...settings } = readJson(SETTINGS_KEY, {}) || {};
   const merged = { ...DEFAULT_SETTINGS, ...settings };
   merged.aiMode = merged.aiMode === 'standalone' ? 'standalone' : 'inline';
-  merged.apiSource = merged.apiSource === 'st_profile' ? 'st_profile' : 'direct';
+  merged.apiSource = 'direct';
   merged.savedPresets = Array.isArray(merged.savedPresets) ? merged.savedPresets : [];
   merged.apiStream = merged.apiStream !== false;
   merged.activeEndpointId = String(merged.activeEndpointId || '');
@@ -283,10 +283,18 @@ export function readLatestMvuData() {
 export function readCurrentMvuData() {
   const hw = getHostWindow();
   const latest = { type: 'message', message_id: 'latest' };
+  const mvuApi = hw.Mvu ?? window.Mvu;
   try {
-    const m = (hw.Mvu ?? window.Mvu)?.getMvuData?.(latest);
+    const m = mvuApi?.getMvuData?.(latest);
     if (hasPopulatedHero(m)) return m;
   } catch {}
+  const cursor = getLatestFloorCursor();
+  if (cursor.msgId >= 0 && !cursor.isUser) {
+    try {
+      const mById = mvuApi?.getMvuData?.({ type: 'message', message_id: cursor.msgId });
+      if (hasPopulatedHero(mById)) return mById;
+    } catch {}
+  }
   const last = getSTContext()?.chat?.at(-1);
   const direct = last?.variables?.[last?.swipe_id ?? 0];
   if (hasPopulatedHero(direct)) return direct;
@@ -439,6 +447,7 @@ export function subscribeHostEvents(handlers = {}) {
   const {
     onChatChanged,
     onBeforeGenerate,
+    onGenerationStopped,
     onMvuStarted,
     onMvuUpdated,
     onMvuEndedOrFailed,
@@ -452,11 +461,38 @@ export function subscribeHostEvents(handlers = {}) {
   const hw = getHostWindow();
   const ctx = getSTContext();
 
+  let unsubscribed = false;
+  stops.push(() => {
+    unsubscribed = true;
+  });
+
+  // 统一合并 SillyTavern eventTypes / event_types（下划线历史兼容） / TavernHelper tavern_events 与标准字符串兜底
+  const et = {
+    MESSAGE_SENT: 'message_sent',
+    GENERATION_AFTER_COMMANDS: 'generation_after_commands',
+    GENERATION_STARTED: 'generation_started',
+    CHAT_COMPLETION_PROMPT_READY: 'chat_completion_prompt_ready',
+    GENERATION_STOPPED: 'generation_stopped',
+    CHARACTER_MESSAGE_RENDERED: 'character_message_rendered',
+    MESSAGE_RECEIVED: 'message_received',
+    CHAT_CHANGED: 'chat_changed',
+    MESSAGE_EDITED: 'message_edited',
+    MESSAGE_UPDATED: 'message_updated',
+    MESSAGE_SWIPED: 'message_swiped',
+    MESSAGE_DELETED: 'message_deleted',
+    ...(window.tavern_events || {}),
+    ...(hw.tavern_events || {}),
+    ...(hw.event_types || {}),
+    ...(ctx?.event_types || {}),
+    ...(ctx?.eventTypes || {}),
+  };
+
+  let esBound = false;
   // 1. SillyTavern eventSource
   try {
     const es = ctx?.eventSource || hw.eventSource;
-    const et = ctx?.eventTypes || hw.event_types;
-    if (es && typeof es.on === 'function' && et) {
+    if (es && typeof es.on === 'function') {
+      esBound = true;
       const beforeEvs = [
         et.MESSAGE_SENT,
         et.GENERATION_AFTER_COMMANDS,
@@ -464,68 +500,132 @@ export function subscribeHostEvents(handlers = {}) {
         et.CHAT_COMPLETION_PROMPT_READY,
       ].filter(Boolean);
       const uniqueBefore = Array.from(new Set(beforeEvs));
-      const hBefore = () => { try { onBeforeGenerate?.(); } catch {} };
+      const hBefore = (...args) => { try { onBeforeGenerate?.(...args); } catch {} };
       uniqueBefore.forEach(ev => {
         es.on(ev, hBefore);
-        stops.push(() => es.removeListener?.(ev, hBefore));
+        stops.push(() => (es.removeListener || es.off)?.call(es, ev, hBefore));
       });
 
-      const recvEv = et.CHARACTER_MESSAGE_RENDERED || et.MESSAGE_RECEIVED;
-      if (recvEv) {
+      if (et.GENERATION_STOPPED && typeof onGenerationStopped === 'function') {
+        const hStop = () => { try { onGenerationStopped(); } catch {} };
+        es.on(et.GENERATION_STOPPED, hStop);
+        stops.push(() => (es.removeListener || es.off)?.call(es, et.GENERATION_STOPPED, hStop));
+      }
+
+      const recvEvs = Array.from(new Set([et.CHARACTER_MESSAGE_RENDERED, et.MESSAGE_RECEIVED].filter(Boolean)));
+      if (recvEvs.length) {
         const hRecv = () => {
           try { onMessageRendered?.(); } catch {}
         };
-        es.on(recvEv, hRecv);
-        stops.push(() => es.removeListener?.(recvEv, hRecv));
+        recvEvs.forEach(ev => {
+          es.on(ev, hRecv);
+          stops.push(() => (es.removeListener || es.off)?.call(es, ev, hRecv));
+        });
       }
 
       const changeEvs = [
         et.CHAT_CHANGED,
         et.MESSAGE_EDITED,
+        et.MESSAGE_UPDATED,
         et.MESSAGE_SWIPED,
         et.MESSAGE_DELETED,
       ].filter(Boolean);
       if (et.CHAT_CHANGED && onChatChanged) {
-        es.on(et.CHAT_CHANGED,onChatChanged);
-        stops.push(()=>es.removeListener?.(et.CHAT_CHANGED,onChatChanged));
+        es.on(et.CHAT_CHANGED, onChatChanged);
+        stops.push(() => (es.removeListener || es.off)?.call(es, et.CHAT_CHANGED, onChatChanged));
       }
       const hChanged = (payload) => {
         try { onFloorOrStateChanged?.(payload); } catch {}
       };
       Array.from(new Set(changeEvs)).forEach(ev => {
         es.on(ev, hChanged);
-        stops.push(() => es.removeListener?.(ev, hChanged));
+        stops.push(() => (es.removeListener || es.off)?.call(es, ev, hChanged));
       });
     }
   } catch {}
 
-  // 2. TavernHelper / Mvu 事件监听（捕获 MVU 异步开始、完成与失败）
+  // 2. TavernHelper / Mvu 事件监听（含工坊 iframe 跨帧补绑 + CDN 异步 Mvu 晚初始化追踪！）
   try {
-    const evOn = hw.eventOn || hw.TavernHelper?.eventOn || window.eventOn || window.TavernHelper?.eventOn;
+    const evOn = window.eventOn || window.TavernHelper?.eventOn || hw.eventOn || hw.TavernHelper?.eventOn;
     if (typeof evOn === 'function') {
-      const mvuEvents = (hw.Mvu ?? window.Mvu)?.events || {};
-      const bindSet = (names, fn) => {
-        if (typeof fn !== 'function') return;
-        const handler = () => {
-          try { fn(); } catch {}
+      const boundPairs = new Set();
+      const bindEvOn = (evName, fn, tag) => {
+        if (typeof fn !== 'function' || typeof evName !== 'string' || !evName) return;
+        const pairKey = `${tag}:${evName}`;
+        if (boundPairs.has(pairKey)) return;
+        boundPairs.add(pairKey);
+        const handler = (...args) => {
+          try { fn(...args); } catch {}
         };
-        for (const evName of names) {
-          if (typeof evName !== 'string' || !evName) continue;
-          const sub = evOn(evName, handler);
-          if (sub && typeof sub.stop === 'function') stops.push(() => sub.stop());
-          else if (typeof sub === 'function') stops.push(sub);
-        }
+        const sub = evOn(evName, handler);
+        if (sub && typeof sub.stop === 'function') stops.push(() => sub.stop());
+        else if (typeof sub === 'function') stops.push(sub);
       };
 
-      const startNames = new Set(['mvu_variable_update_started', mvuEvents.VARIABLE_UPDATE_STARTED].filter(Boolean));
-      const endNames = new Set(['mvu_variable_update_ended', mvuEvents.VARIABLE_UPDATE_ENDED].filter(Boolean));
-      const failNames = new Set(
-        ['mvu_variable_update_failed', 'mvu_variable_update_error', mvuEvents.VARIABLE_UPDATE_FAILED].filter(Boolean),
-      );
+      // 若当前子帧未能直接拿到主窗口 eventSource，通过 TavernHelper eventOn 全量兜底订阅酒馆生命周期事件
+      if (!esBound) {
+        for (const ev of [et.MESSAGE_SENT, et.GENERATION_AFTER_COMMANDS, et.GENERATION_STARTED, et.CHAT_COMPLETION_PROMPT_READY]) {
+          bindEvOn(ev, onBeforeGenerate, 'before');
+        }
+        bindEvOn(et.GENERATION_STOPPED, onGenerationStopped, 'stop');
+        bindEvOn(et.CHARACTER_MESSAGE_RENDERED, onMessageRendered, 'recv');
+        bindEvOn(et.MESSAGE_RECEIVED, onMessageRendered, 'recv');
+        bindEvOn(et.CHAT_CHANGED, onChatChanged, 'chat');
+        for (const ev of [et.CHAT_CHANGED, et.MESSAGE_EDITED, et.MESSAGE_UPDATED, et.MESSAGE_SWIPED, et.MESSAGE_DELETED]) {
+          bindEvOn(ev, onFloorOrStateChanged, 'change');
+        }
+      }
 
-      bindSet(startNames, onMvuStarted);
-      bindSet(endNames, onMvuUpdated);
-      bindSet(failNames, onMvuEndedOrFailed);
+      // 兼容已知 Mvu / MagVarUpdate 全部事件常量名
+      for (const n of ['mvu_variable_update_started', 'mag_variable_update_started', '[Mvu]variable_update_started']) {
+        bindEvOn(n, onMvuStarted, 'mvu_start');
+      }
+      for (const n of ['mvu_variable_update_ended', 'mag_variable_update_ended', '[Mvu]variable_update_ended']) {
+        bindEvOn(n, onMvuUpdated, 'mvu_end');
+      }
+      for (const n of [
+        'mvu_variable_update_failed',
+        'mvu_variable_update_error',
+        'mag_variable_update_failed',
+        'mag_variable_update_error',
+        '[Mvu]variable_update_failed',
+      ]) {
+        bindEvOn(n, onMvuEndedOrFailed, 'mvu_fail');
+      }
+      bindEvOn('daoyuan_mvu_manual_updated', onFloorOrStateChanged, 'mvu_manual');
+
+      const bindFromMvuObject = (mvuObj, triggerCatchUp = false) => {
+        const me = mvuObj?.events;
+        if (!me || typeof me !== 'object') return false;
+        bindEvOn(me.VARIABLE_UPDATE_STARTED, onMvuStarted, 'mvu_start');
+        bindEvOn(me.VARIABLE_UPDATE_ENDED, onMvuUpdated, 'mvu_end');
+        bindEvOn(me.VARIABLE_UPDATE_FAILED, onMvuEndedOrFailed, 'mvu_fail');
+        bindEvOn(me.VARIABLE_INITIALIZED, onFloorOrStateChanged, 'mvu_init');
+        if (triggerCatchUp && !unsubscribed) {
+          try { onFloorOrStateChanged?.(); } catch {}
+        }
+        return true;
+      };
+
+      const hasInitialMvu = bindFromMvuObject(hw.Mvu ?? window.Mvu, false);
+      if (!hasInitialMvu) {
+        const waitGlobal = window.waitGlobalInitialized || hw.waitGlobalInitialized;
+        if (typeof waitGlobal === 'function') {
+          Promise.resolve(waitGlobal.call(window.waitGlobalInitialized ? window : hw, 'Mvu'))
+            .then((resolvedMvu) => {
+              if (!unsubscribed) bindFromMvuObject(resolvedMvu || hw.Mvu || window.Mvu, true);
+            })
+            .catch(() => {});
+        }
+        let pollTicks = 0;
+        const mvuBootPoll = setInterval(() => {
+          pollTicks++;
+          if (unsubscribed || bindFromMvuObject(hw.Mvu ?? window.Mvu, true) || pollTicks >= 40) {
+            clearInterval(mvuBootPoll);
+          }
+        }, 400);
+        stops.push(() => clearInterval(mvuBootPoll));
+      }
     }
   } catch {}
 
